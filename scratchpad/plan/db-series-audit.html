@@ -1,0 +1,607 @@
+<title>Isolation Series Audit</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Serif:ital,wght@0,400;0,500;1,400&display=swap">
+
+<style>
+:root{
+  --paper:#fbfcfd; --raised:#ffffff; --sunken:#f2f5f7;
+  --rule:#dce3e8; --rule-strong:#c3ced6;
+  --ink:#111a21; --body:#33424e; --mute:#6b7c88; --faint:#8d9ca7;
+  --accent:#0d7d72; --accent-soft:#e2f2f0;
+  --high:#a81f2b; --high-soft:#fbe9ea;
+  --med:#9a5410;  --med-soft:#fcf0e2;
+  --low:#5a6a76;  --low-soft:#eef2f5;
+  --ok:#0a6b4d;   --ok-soft:#e3f3ec;
+  --shadow:0 1px 2px rgba(16,32,45,.05);
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    --paper:#0c1116; --raised:#131b22; --sunken:#0e151b;
+    --rule:#243039; --rule-strong:#33434f;
+    --ink:#e8eef3; --body:#b8c6d1; --mute:#8a9aa7; --faint:#6d7d8a;
+    --accent:#3fbfae; --accent-soft:#10322f;
+    --high:#f2848c; --high-soft:#331519;
+    --med:#e2a35d;  --med-soft:#2e1f11;
+    --low:#93a3af;  --low-soft:#1a232b;
+    --ok:#57c9a0;   --ok-soft:#0d2a22;
+    --shadow:0 1px 2px rgba(0,0,0,.4);
+  }
+}
+:root[data-theme="dark"]{
+  --paper:#0c1116; --raised:#131b22; --sunken:#0e151b;
+  --rule:#243039; --rule-strong:#33434f;
+  --ink:#e8eef3; --body:#b8c6d1; --mute:#8a9aa7; --faint:#6d7d8a;
+  --accent:#3fbfae; --accent-soft:#10322f;
+  --high:#f2848c; --high-soft:#331519;
+  --med:#e2a35d;  --med-soft:#2e1f11;
+  --low:#93a3af;  --low-soft:#1a232b;
+  --ok:#57c9a0;   --ok-soft:#0d2a22;
+  --shadow:0 1px 2px rgba(0,0,0,.4);
+}
+
+*{box-sizing:border-box}
+body{
+  margin:0; background:var(--paper); color:var(--body);
+  font-family:"IBM Plex Serif",Georgia,serif; font-size:16px; line-height:1.6;
+  -webkit-font-smoothing:antialiased;
+}
+h1,h2,h3,h4,.ui{font-family:"IBM Plex Sans",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+code,pre,.mono{font-family:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,monospace}
+a{color:var(--accent)}
+:focus-visible{outline:2px solid var(--accent); outline-offset:2px; border-radius:2px}
+
+/* ---------- masthead ---------- */
+.masthead{border-bottom:1px solid var(--rule-strong); background:var(--raised)}
+.masthead-in{max-width:1180px; margin:0 auto; padding:34px 28px 26px;
+  display:flex; flex-wrap:wrap; gap:26px; align-items:flex-end; justify-content:space-between}
+.eyebrow{font-family:"IBM Plex Sans",sans-serif; font-size:11px; font-weight:600;
+  letter-spacing:.13em; text-transform:uppercase; color:var(--accent); margin:0 0 9px}
+h1{margin:0; font-size:clamp(27px,4vw,40px); font-weight:600; line-height:1.1;
+  color:var(--ink); letter-spacing:-.02em; text-wrap:balance}
+.sub{margin:11px 0 0; font-size:16px; color:var(--mute); max-width:56ch}
+.tally{display:flex; gap:8px; flex-wrap:wrap}
+.tally-item{border:1px solid var(--rule); background:var(--paper); border-radius:3px;
+  padding:9px 14px; min-width:74px}
+.tally-n{font-family:"IBM Plex Sans",sans-serif; font-size:23px; font-weight:600;
+  line-height:1; font-variant-numeric:tabular-nums; display:block}
+.tally-l{font-family:"IBM Plex Sans",sans-serif; font-size:10px; font-weight:600;
+  letter-spacing:.11em; text-transform:uppercase; color:var(--mute); margin-top:5px; display:block}
+.t-high .tally-n{color:var(--high)} .t-med .tally-n{color:var(--med)}
+.t-low .tally-n{color:var(--low)} .t-ok .tally-n{color:var(--ok)}
+
+/* ---------- shell ---------- */
+.shell{max-width:1180px; margin:0 auto; padding:0 28px; display:grid;
+  grid-template-columns:212px minmax(0,1fr); gap:44px; align-items:start}
+@media (max-width:900px){ .shell{grid-template-columns:1fr; gap:0} .rail{display:none} }
+
+.rail{position:sticky; top:0; padding:30px 0 40px; max-height:100vh; overflow-y:auto}
+.rail h4{font-size:10px; font-weight:600; letter-spacing:.12em; text-transform:uppercase;
+  color:var(--faint); margin:0 0 9px}
+.rail + .rail-gap{height:22px}
+.rail ol{list-style:none; margin:0 0 22px; padding:0; display:flex; flex-direction:column; gap:1px}
+.rail a{display:flex; gap:8px; align-items:baseline; text-decoration:none; color:var(--body);
+  font-family:"IBM Plex Sans",sans-serif; font-size:12.5px; padding:4px 7px; border-radius:3px;
+  border-left:2px solid transparent; line-height:1.35}
+.rail a:hover{background:var(--sunken); color:var(--ink)}
+.rail a.on{border-left-color:var(--accent); background:var(--sunken); color:var(--ink); font-weight:500}
+.rail .id{font-family:"IBM Plex Mono",monospace; font-size:11px; font-weight:500;
+  color:var(--faint); flex:none; width:26px}
+.rail a.h .id{color:var(--high)} .rail a.m .id{color:var(--med)}
+
+main{padding:30px 0 90px; min-width:0}
+
+/* ---------- thesis ---------- */
+.thesis{border:1px solid var(--rule-strong); border-top:3px solid var(--high);
+  background:var(--raised); border-radius:3px; padding:26px 28px; margin:0 0 40px; box-shadow:var(--shadow)}
+.thesis .eyebrow{color:var(--high)}
+.thesis h2{margin:0 0 12px; font-size:23px; font-weight:600; color:var(--ink);
+  letter-spacing:-.01em; text-wrap:balance}
+.thesis p{margin:0 0 12px; font-size:16.5px}
+.thesis p:last-child{margin-bottom:0}
+.roots{list-style:none; margin:16px 0 0; padding:0; display:flex; flex-direction:column; gap:9px}
+.roots li{display:flex; gap:11px; align-items:baseline; font-size:15px; padding-left:2px}
+.roots .pid{font-family:"IBM Plex Mono",monospace; font-size:12px; font-weight:600;
+  color:var(--high); background:var(--high-soft); padding:2px 7px; border-radius:2px; flex:none}
+
+/* ---------- sections ---------- */
+section{margin:0 0 14px; scroll-margin-top:16px}
+.sec-head{display:flex; align-items:center; gap:13px; margin:46px 0 6px;
+  padding-bottom:9px; border-bottom:2px solid var(--rule-strong)}
+.sec-head h2{margin:0; font-size:14px; font-weight:600; letter-spacing:.12em;
+  text-transform:uppercase; color:var(--ink)}
+.sec-head .count{font-family:"IBM Plex Mono",monospace; font-size:12px; color:var(--mute);
+  font-variant-numeric:tabular-nums}
+.sec-note{font-size:14.5px; color:var(--mute); margin:14px 0 0; font-style:italic}
+
+/* ---------- finding rows ---------- */
+.f{border-bottom:1px solid var(--rule); padding:26px 0; scroll-margin-top:16px}
+.f:last-of-type{border-bottom:none}
+.f-head{display:flex; gap:11px; align-items:baseline; flex-wrap:wrap; margin-bottom:9px}
+.chip{font-family:"IBM Plex Mono",monospace; font-size:11px; font-weight:600;
+  letter-spacing:.05em; padding:3px 8px; border-radius:2px; flex:none}
+.c-high{color:var(--high); background:var(--high-soft)}
+.c-med{color:var(--med); background:var(--med-soft)}
+.f h3{margin:0; font-family:"IBM Plex Sans",sans-serif; font-size:18.5px; font-weight:600;
+  color:var(--ink); line-height:1.3; letter-spacing:-.01em; flex:1 1 320px; text-wrap:balance}
+.loc{font-family:"IBM Plex Mono",monospace; font-size:12.5px; color:var(--mute);
+  margin:0 0 14px; overflow-x:auto; white-space:nowrap; padding-bottom:2px}
+.f p{margin:0 0 11px; font-size:15.5px}
+.f p:last-child{margin-bottom:0}
+
+/* claim vs reality */
+.vs{display:grid; grid-template-columns:1fr 1fr; gap:1px; background:var(--rule);
+  border:1px solid var(--rule); border-radius:3px; margin:14px 0; overflow:hidden}
+@media (max-width:640px){ .vs{grid-template-columns:1fr} }
+.vs > div{background:var(--raised); padding:13px 15px; min-width:0}
+.vs h5{margin:0 0 7px; font-family:"IBM Plex Sans",sans-serif; font-size:10px; font-weight:600;
+  letter-spacing:.11em; text-transform:uppercase}
+.vs .claim h5{color:var(--high)} .vs .actual h5{color:var(--ok)}
+.vs p{margin:0; font-size:14.5px; line-height:1.55}
+.vs code{font-size:12.5px}
+
+pre{background:var(--sunken); border:1px solid var(--rule); border-radius:3px;
+  padding:12px 14px; overflow-x:auto; font-size:12.5px; line-height:1.55; margin:13px 0; color:var(--ink)}
+code{background:var(--sunken); padding:.11em .38em; border-radius:2px; font-size:.87em; color:var(--ink)}
+pre code{background:none; padding:0; font-size:inherit}
+blockquote{margin:13px 0; padding:3px 0 3px 15px; border-left:2px solid var(--rule-strong);
+  color:var(--mute); font-style:italic; font-size:15px}
+blockquote p{margin:0 0 7px} blockquote p:last-child{margin:0}
+
+.fix{margin-top:13px; padding:11px 14px; background:var(--accent-soft); border-radius:3px; font-size:14.5px}
+.fix b{font-family:"IBM Plex Sans",sans-serif; font-size:10px; font-weight:600; letter-spacing:.11em;
+  text-transform:uppercase; color:var(--accent); display:block; margin-bottom:5px}
+.flag{margin-top:11px; font-size:14px; color:var(--mute); border-left:2px solid var(--med);
+  padding-left:12px}
+
+/* ---------- compact lists ---------- */
+.compact{list-style:none; margin:6px 0 0; padding:0}
+.compact li{border-bottom:1px solid var(--rule); padding:15px 0; display:grid;
+  grid-template-columns:44px minmax(0,1fr); gap:14px; align-items:baseline}
+.compact li:last-child{border-bottom:none}
+.compact .cid{font-family:"IBM Plex Mono",monospace; font-size:12px; font-weight:600; color:var(--med)}
+.compact b{font-family:"IBM Plex Sans",sans-serif; font-weight:600; color:var(--ink); font-size:15.5px}
+.compact p{margin:5px 0 0; font-size:14.5px}
+.lows{list-style:none; margin:6px 0 0; padding:0; display:flex; flex-direction:column; gap:9px}
+.lows li{padding-left:17px; position:relative; font-size:14.5px; color:var(--body)}
+.lows li::before{content:""; position:absolute; left:0; top:.62em; width:6px; height:1px; background:var(--low)}
+
+.oks{list-style:none; margin:6px 0 0; padding:0; display:flex; flex-direction:column; gap:10px}
+.oks li{padding-left:24px; position:relative; font-size:14.5px}
+.oks li::before{content:"✓"; position:absolute; left:0; top:0; color:var(--ok); font-weight:700;
+  font-family:"IBM Plex Sans",sans-serif; font-size:13px}
+
+/* ---------- map table ---------- */
+.tablewrap{overflow-x:auto; margin:16px 0; border:1px solid var(--rule); border-radius:3px}
+table{border-collapse:collapse; width:100%; font-family:"IBM Plex Sans",sans-serif; font-size:13.5px}
+th{background:var(--sunken); text-align:left; padding:9px 13px; font-size:10px; font-weight:600;
+  letter-spacing:.11em; text-transform:uppercase; color:var(--mute); border-bottom:1px solid var(--rule)}
+td{padding:9px 13px; border-bottom:1px solid var(--rule); color:var(--body); vertical-align:top}
+tr:last-child td{border-bottom:none}
+td.mono{font-family:"IBM Plex Mono",monospace; font-size:12px; color:var(--mute); white-space:nowrap}
+td b{color:var(--ink); font-weight:600}
+
+.verdict{border:1px solid var(--rule-strong); border-radius:3px; background:var(--raised);
+  padding:24px 26px; margin:44px 0 0; box-shadow:var(--shadow)}
+.verdict h2{margin:0 0 13px; font-size:20px; font-weight:600; color:var(--ink); letter-spacing:-.01em}
+.verdict p{margin:0 0 12px; font-size:15.5px}
+.verdict p:last-child{margin-bottom:0}
+.status{display:flex; gap:9px; flex-wrap:wrap; margin:20px 0 34px}
+.badge{font-family:"IBM Plex Sans",sans-serif; font-size:11.5px; font-weight:500;
+  padding:5px 11px; border-radius:2px; border:1px solid var(--rule); color:var(--mute); background:var(--raised)}
+.badge.good{color:var(--ok); border-color:var(--ok); background:var(--ok-soft)}
+.badge.warn{color:var(--med); border-color:var(--med); background:var(--med-soft)}
+@media (prefers-reduced-motion:reduce){ *{animation:none!important; transition:none!important; scroll-behavior:auto!important} }
+html{scroll-behavior:smooth}
+</style>
+
+<header class="masthead">
+  <div class="masthead-in">
+    <div>
+      <p class="eyebrow">Read-only review · PostgreSQL 18.4</p>
+      <h1>Isolation Series Audit</h1>
+      <p class="sub">Ten posts, ~15,500 words, reviewed against captured transcripts and the
+      PostgreSQL 18 manual. Nothing was changed.</p>
+    </div>
+    <div class="tally">
+      <div class="tally-item t-high"><span class="tally-n">14</span><span class="tally-l">High</span></div>
+      <div class="tally-item t-med"><span class="tally-n">13</span><span class="tally-l">Medium</span></div>
+      <div class="tally-item t-low"><span class="tally-n">11</span><span class="tally-l">Low</span></div>
+      <div class="tally-item t-ok"><span class="tally-n">17</span><span class="tally-l">Verified</span></div>
+    </div>
+  </div>
+</header>
+
+<div class="shell">
+  <nav class="rail" aria-label="Findings index">
+    <h4>High</h4>
+    <ol>
+      <li><a class="h" href="#h1"><span class="id">H1</span><span>DB-001 animation</span></a></li>
+      <li><a class="h" href="#h2"><span class="id">H2</span><span>DB-009 fabricated scenario</span></a></li>
+      <li><a class="h" href="#h3"><span class="id">H3</span><span>DB-010 wrong mechanism</span></a></li>
+      <li><a class="h" href="#h4"><span class="id">H4</span><span>Predicate locks at RR</span></a></li>
+      <li><a class="h" href="#h5"><span class="id">H5</span><span>Fabricated quote</span></a></li>
+      <li><a class="h" href="#h6"><span class="id">H6</span><span>First-committer-wins</span></a></li>
+      <li><a class="h" href="#h7"><span class="id">H7</span><span>Dead nav links</span></a></li>
+      <li><a class="h" href="#h8"><span class="id">H8</span><span>cmin / cmax</span></a></li>
+      <li><a class="h" href="#h9"><span class="id">H9</span><span>Matrix links</span></a></li>
+      <li><a class="h" href="#h10"><span class="id">H10</span><span>Unverified transcript</span></a></li>
+      <li><a class="h" href="#h11"><span class="id">H11</span><span>Drifted pid</span></a></li>
+      <li><a class="h" href="#h12"><span class="id">H12</span><span>DB-004 schedule</span></a></li>
+      <li><a class="h" href="#h13"><span class="id">H13</span><span>Fabricated SHOW output</span></a></li>
+      <li><a class="h" href="#h14"><span class="id">H14</span><span>Invalid title prop</span></a></li>
+    </ol>
+    <h4>Then</h4>
+    <ol>
+      <li><a href="#medium"><span class="id">M</span><span>Medium · 13</span></a></li>
+      <li><a href="#low"><span class="id">L</span><span>Low · 11</span></a></li>
+      <li><a href="#verified"><span class="id">✓</span><span>Verified correct</span></a></li>
+      <li><a href="#verdict"><span class="id">§</span><span>Assessment</span></a></li>
+    </ol>
+  </nav>
+
+  <main>
+    <div class="status">
+      <span class="badge good">tsc --noEmit clean</span>
+      <span class="badge good">docusaurus build passes</span>
+      <span class="badge warn">9 tag warnings</span>
+      <span class="badge warn">arc currently published live</span>
+    </div>
+
+    <div class="thesis">
+      <p class="eyebrow">Root cause</p>
+      <h2>Nobody watched the animations</h2>
+      <p>Four of the twelve high-severity findings share one cause. These posts embed an
+      interactive visualiser, tell the reader to look at it, tell them what they will see —
+      and what they see is something else.</p>
+      <ul class="roots">
+        <li><span class="pid">DB-001</span><span>Promises the writer <em>aborts</em>, which is the entire reason dirty reads are dangerous. The component never aborts; the writer commits and the dirty read turns out fine. Actors and values are also swapped.</span></li>
+        <li><span class="pid">DB-004</span><span>Its schedule diagram depicts a dirty write — the anomaly the two preceding posts prove PostgreSQL cannot reach.</span></li>
+        <li><span class="pid">DB-009</span><span>Describes a counter increment that appears nowhere in the component, and silently reuses a deliberately lock-free simulation as though it were PostgreSQL.</span></li>
+        <li><span class="pid">DB-010</span><span>The finale attributes its lost update to the wrong transaction by the wrong mechanism.</span></li>
+      </ul>
+      <p style="margin-top:16px">DB-002 was audited for exactly this and fixed well — it now carries an explicit
+      caveat that its animation shows a frame PostgreSQL never reaches. The audit simply never
+      extended to the other nine posts.</p>
+    </div>
+
+
+    <div class="thesis" style="border-top-color:var(--accent); margin-top:-16px">
+      <p class="eyebrow" style="color:var(--accent)">Two independent reviews, reconciled</p>
+      <h2>They disagreed twice. The second one was right both times.</h2>
+      <p>This series was reviewed twice by separate agents. The reviews turned out to be
+      complementary rather than redundant: one audited <em>semantics</em> — does the prose match the
+      animation, the transcript, the manual — and the other audited <em>conformance</em> — do the
+      component props, outline beats and links hold up. Each caught things the other declared clean.</p>
+      <p>The semantic review missed <b>H13</b> and <b>H14</b> below, and explicitly asserted that
+      “no component is passed a prop its interface rejects.” That claim is false. The conformance
+      review missed every animation mismatch, the fabricated manual quote (H5), and pronounced
+      DB-005 and DB-010 “no gaps found” when both carry high-severity errors.</p>
+      <p><b>One live conflict remains unresolved between them.</b> The conformance review wants
+      DB-008's frontmatter date changed to match its filename. The semantic review found that this
+      date is <em>load-bearing for blog ordering</em> and warns against exactly that change. Treat
+      DB-008's date as deliberate: fix the filename, never the date.</p>
+    </div>
+
+    <div class="sec-head"><h2>High</h2><span class="count">14 findings · two reviews merged</span></div>
+
+    <div class="f" id="h1">
+      <div class="f-head"><span class="chip c-high">H1</span><h3>DB-001's WatchFor describes an animation that does not exist</h3></div>
+      <p class="loc">blog/2025-04-21-db-isolation-001-dirty-reads.mdx:142–152 · src/components/Database/DirtyReadsTimeline.tsx:55–160</p>
+      <div class="vs">
+        <div class="claim"><h5>Post claims</h5><p>T1 writes 5000 uncommitted → T2 reads 5000 → <b>T1 aborts</b>. “The 5000 was never real, but T2 already authorised the withdrawal against it.”</p></div>
+        <div class="actual"><h5>Component does</h5><p>Data item is <code>name</code> = <code>abhishek</code>. <b>T2</b> is the writer, <b>T1</b> the dirty reader — and at step 5 <b>T2 commits</b>. Step 6: “T1: Commits.”</p></div>
+      </div>
+      <p>Roles swapped, values wrong, and no abort anywhere. Verified independently:
+      <code>grep -ci "abort\|rollback" DirtyReadsTimeline.tsx</code> returns <b>0</b>. The post's whole
+      argument rests on the writer aborting, and it points the reader at a picture where the
+      dirty read turns out fine.</p>
+      <div class="fix"><b>Fix</b>Rewrite the three bullets honestly, or replace the component with an inline kit <code>&lt;Timeline&gt;</code> matching the 5000/abort schedule. DB-002 already proves that pattern works.</div>
+    </div>
+
+    <div class="f" id="h2">
+      <div class="f-head"><span class="chip c-high">H2</span><h3>DB-009 fabricates its visualiser's scenario and reintroduces the DB-002 bug</h3></div>
+      <p class="loc">blog/2025-06-12-db-isolation-009-mvcc-dirty-writes.mdx:32–47 · MvccDirtyWritesVisualiser.tsx:104,127–130</p>
+      <div class="vs">
+        <div class="claim"><h5>Post claims</h5><p>“Two sessions increment the same counter: both <code>SELECT</code> the value (say 10), both compute +1, both write 11 back.”</p></div>
+        <div class="actual"><h5>Component does</h5><p>T1 writes <code>DataA=110</code> uncommitted; T2 writes <code>120</code>, overwriting T1's invalidation marker; T2 commits; T1 aborts; final 120. No counter, no 10, no 11.</p></div>
+      </div>
+      <p>Worse, the component's own description reads:</p>
+      <blockquote><p>Robust Snapshot Isolation implementations prevent this with 'first-updater-wins'… <b>This simulation relaxes that rule to show the potential anomaly.</b></p></blockquote>
+      <p>This is the DB-002 situation again — a deliberately lock-free engine — but undeclared. The post
+      presents it as PostgreSQL under snapshot isolation, then explains two paragraphs later that
+      PostgreSQL would have caught it. It also contradicts DB-002 and DB-003, which spent two posts
+      establishing that the row lock makes this frame unreachable.</p>
+      <div class="fix"><b>Fix</b>Add the DB-002 caveat and rewrite to the real 100/110/120 script. The component's ending — T1's abort erasing T2's committed write — <em>is</em> DB-003's undo-ambiguity argument, so an honest description is a free callback.</div>
+    </div>
+
+    <div class="f" id="h3">
+      <div class="f-head"><span class="chip c-high">H3</span><h3>DB-010's walkthrough misdescribes its own centerpiece</h3></div>
+      <p class="loc">blog/2025-06-12-db-isolation-010-dual-anomalies.mdx:18–42 · NoMvccCombinedAnomalyVisualizer.tsx:95–133</p>
+      <div class="vs">
+        <div class="claim"><h5>Post claims</h5><p>“T3 has been updating B concurrently… one of T3's changes silently vanishes.”</p></div>
+        <div class="actual"><h5>Component does</h5><p>T3 merely dirty-reads 990 and <b>writes nothing</b>. The lost update is <b>T2's committed 990</b>, erased when T1 aborts and its undo log restores the stale 1000.</p></div>
+      </div>
+      <p>The post invents a T3-vs-T2 write race that never occurs. The hedge in the prose — “it adjusts B
+      (or writes its derived result)” — suggests the animation was never watched. The real mechanism is
+      precisely the undo-log ambiguity DB-003 built its argument on, so the finale had a perfect closing
+      callback available and described something else.</p>
+      <div class="fix"><b>Fix</b>Rewrite steps 1–2 against the real script; T3 is a second dirty reader. Add one sentence linking back to DB-003.</div>
+    </div>
+
+    <div class="f" id="h4">
+      <div class="f-head"><span class="chip c-high">H4</span><h3>DB-008 claims predicate locks at REPEATABLE READ; DB-006 says the opposite</h3></div>
+      <p class="loc">blog/2025-04-23-db-isolation-007-visibility-rules.mdx:137</p>
+      <blockquote><p>(Why REPEATABLE READ nonetheless blocks phantoms in PostgreSQL — <b>via predicate locks on ranges rather than rows</b> — is a detail for another day…)</p></blockquote>
+      <p>The manual is explicit that predicate locking exists <em>“to guarantee true serializability”</em> and
+      flags dependencies <em>“among concurrent Serializable transactions”</em>. <code>SIReadLock</code> is
+      SERIALIZABLE-only. And DB-006 already states the correct position: PostgreSQL
+      <em>“doesn't do predicate locking at REPEATABLE READ at all; it makes phantoms impossible with
+      snapshots instead.”</em></p>
+      <p>The keystone post contradicts the post before it, on the series' self-declared second big
+      PostgreSQL-specific payoff — and plants a forward reference that is never paid off, because
+      DB-006 already paid it.</p>
+      <div class="fix"><b>Fix</b>Delete the parenthetical, or replace with: “— purely via the frozen snapshot, as DB-006 showed; predicate locks are a SERIALIZABLE-only mechanism, and they arrive in DB-009.”</div>
+    </div>
+
+    <div class="f" id="h5">
+      <div class="f-head"><span class="chip c-high">H5</span><h3>DB-005 attributes a fabricated quote to manual §13.2.2</h3></div>
+      <p class="loc">blog/2025-04-23-db-isolation-006-non-repetable-read.mdx:142–144</p>
+      <p>Presented as a block quote with a section citation:</p>
+      <blockquote><p>REPEATABLE READ … a snapshot is taken as of the start of the transaction … whereas a snapshot is taken at the start of each statement in READ COMMITTED.</p></blockquote>
+      <p>That sentence does not exist in the manual under any whitespace normalisation. What §13.2.2
+      actually says is that the transaction sees a snapshot as of the start of the
+      <b>first non-transaction-control statement</b> — not as of <code>BEGIN</code>. The paraphrase loses the
+      one nuance that matters, and the post's own transcript annotation (“The snapshot is frozen HERE”,
+      against the first <code>SELECT</code>) contradicts its own quote.</p>
+      <div class="fix"><b>Fix</b>Use the real §13.2.2 sentence. It is shorter and makes the post's point better.</div>
+    </div>
+
+    <div class="f" id="h6">
+      <div class="f-head"><span class="chip c-high">H6</span><h3>“First-committer-wins” contradicts the series' own transcript</h3></div>
+      <p class="loc">blog/2025-06-12-db-isolation-009-mvcc-dirty-writes.mdx:40–44</p>
+      <p>Both halves of the claim are wrong for PostgreSQL. It fails at the <b>UPDATE</b>, not at commit —
+      <code>out/lost-update-rr.txt</code>, the very transcript DB-004 renders, puts the error on the
+      <code>[T2] UPDATE</code> line, with <code>[T2] COMMIT</code> merely reporting <code>-- ROLLBACK</code>.
+      And PostgreSQL is <b>first-updater-wins</b>; the term “first-committer-wins” appears nowhere in ch13.</p>
+      <p>Notably the component on this very page uses the correct term — so the post contradicts what it embeds.</p>
+      <div class="fix"><b>Fix</b>“The second transaction to <em>update</em> the row blocks; once the first commits, the second is aborted with 40001 at that statement — first-updater-wins,” linking back to DB-004's RR transcript.</div>
+    </div>
+
+    <div class="f" id="h7">
+      <div class="f-head"><span class="chip c-high">H7</span><h3>DB-007's SeriesNav renders two dead, unlabelled links</h3></div>
+      <p class="loc">blog/2026-08-22-mvcc-tuple-versions.mdx:166</p>
+      <pre><code>&lt;SeriesNav prev="/database/database-isolation-phantom-read"
+           next="/database/database-isolation-visualised-mvcc-visibility-rules" /&gt;</code></pre>
+      <p>Two defects at once. <code>prev</code>/<code>next</code> are <code>{title, slug}</code> objects, not strings, so
+      both resolve to <code>undefined</code>; and <code>/database/</code> is not a route on this site, where
+      <code>routeBasePath: '/'</code> puts posts at <code>/&lt;slug&gt;</code>.</p>
+      <p>Verified in the built HTML: both nav cards render as <code>&lt;a&gt;</code> elements <b>with no
+      <code>href</code> attribute at all</b> and an empty title span. The reader sees an arrow and the word
+      “Previous”, and clicking does nothing. <code>onBrokenLinks: "throw"</code> cannot catch this, because the
+      URL never reaches the router. It is the single break in the chain — at the hinge between Part I and Part II.</p>
+      <div class="fix"><b>Fix</b><code>&lt;SeriesNav current={7} prev={{title:"Phantom Reads", slug:"/database-isolation-phantom-read"}} next={{title:"Snapshot Visibility Rules", slug:"/database-isolation-visualised-mvcc-visibility-rules"}} /&gt;</code></div>
+    </div>
+
+    <div class="f" id="h8">
+      <div class="f-head"><span class="chip c-high">H8</span><h3>DB-008 defines cmin / cmax as transaction ids</h3></div>
+      <p class="loc">blog/2025-04-23-db-isolation-007-visibility-rules.mdx:80</p>
+      <blockquote><p>Given a candidate tuple with creating transaction <code>cmin</code> (its xmin) and killing transaction <code>cmax</code> (its xmax)…</p></blockquote>
+      <p><code>cmin</code> and <code>cmax</code> are <b>command identifiers</b> — the sequence number of a statement
+      <em>within</em> a transaction, so a transaction can see its own earlier commands' effects but not the
+      current one's. They are not transaction ids and not aliases for xmin/xmax.</p>
+      <p>This is the opening line of the section the post itself calls the highest-leverage diagram in the
+      series, introducing two real system columns under a false definition. DB-007 defines xmin/xmax
+      correctly one post earlier and never mentions cmin/cmax, so the reader has no reason to distrust it.</p>
+      <div class="fix"><b>Fix</b>Drop cmin/cmax; the sentence works with xmin/xmax alone. If they deserve a mention, it belongs in DB-007's tuple anatomy with their real meaning.</div>
+    </div>
+
+    <div class="f" id="h9">
+      <div class="f-head"><span class="chip c-high">H9</span><h3>DB-010 promises matrix links that do not exist, and overclaims coverage</h3></div>
+      <p class="loc">blog/2025-06-12-db-isolation-010-dual-anomalies.mdx:58–60</p>
+      <p>“If any cell surprises you, that cell links back to the post that covers it.”
+      <code>AnomalyMatrix</code> renders verdicts as <code>&lt;span&gt;</code> inside <code>&lt;td&gt;</code>; there are no
+      links, and no prop would add any. The finale's one navigational affordance back into the series is
+      something the reader will immediately discover to be false.</p>
+      <p>The same paragraph claims “you've now read every cell of this table as its own post.” Table 13.1
+      has 16 cells across four phenomena; the series covers four of them. The other six posts correspond
+      to <b>no cell</b> — and DB-002 devotes a whole section to explaining why dirty writes are not in the
+      table. The finale contradicts DB-002 for a tidier closing line.</p>
+      <div class="fix"><b>Fix</b>Delete the sentence; replace the overclaim with a four-phenomenon → post mapping, plus a note that dirty writes and lost updates are deliberately absent, pointing at DB-002.</div>
+    </div>
+
+    <div class="f" id="h10">
+      <div class="f-head"><span class="chip c-high">H10</span><h3>DB-003's transcript is asserted as a real run but has no capture</h3></div>
+      <p class="loc">blog/2025-04-23-db-isolation-003-dirty-writes2.mdx:99–141</p>
+      <p>The post says “run against PostgreSQL 18.4”, but no scenario in <code>scratchpad/lab/</code> produces
+      it. The statements shown — <code>balance = balance - 200</code> twice, T2's <code>SELECT</code> returning 800,
+      T2's <code>ROLLBACK</code>, final state 800 — appear in no <code>.scn</code> and no <code>out/*.txt</code>.
+      The nearest capture uses literal <code>=800</code>/<code>=700</code>, ends at 700 with both transactions
+      committing, and contains no rollback at all. The blocked-statement note is copied from DB-002's genuine capture.</p>
+      <p>The behaviour claimed is correct — this is not a wrong transcript, it is an <em>unverified</em> one
+      dressed as verified, in a series whose selling point is “captured output, not a sketch”. DB-003 is
+      also the only post making a claim about <code>ROLLBACK</code> semantics without a rollback ever having
+      been captured.</p>
+      <div class="fix"><b>Fix</b>Add <code>scratchpad/lab/dirty-write-abort.scn</code>, run it, paste the real output. Otherwise downgrade the framing and drop the version claim.</div>
+    </div>
+
+    <div class="f" id="h11">
+      <div class="f-head"><span class="chip c-high">H11</span><h3>DB-002's deadlock block has a drifted pid that makes it self-contradictory</h3></div>
+      <p class="loc">blog/2025-04-22-db-isolation-002-dirty-writes.mdx:236–250 · scratchpad/lab/out/deadlock.txt</p>
+      <p>The post prints <code>blocked_by_pid=[455]</code>; the capture says <code>[456]</code>. The
+      <code>DETAIL</code> lines reproduced immediately below establish that T1 is 455 and T2 is 456 — so as
+      printed, the post shows T1 blocked by its own pid, and refutes itself three lines later, exactly
+      where it invites the reader to “read the two DETAIL lines together”.</p>
+      <p class="flag">This one is mine. It was introduced when I realigned the post's quoted pids to the
+      committed transcript and made an off-by-one, changing <code>[426]</code> to <code>[455]</code> instead of
+      <code>[456]</code>.</p>
+      <p>Two smaller drifts in the same block: the capture's unblock line and the closing
+      <code>[T2] COMMIT → -- ROLLBACK</code> are omitted, so the post asserts “T2 rolls back here” without
+      showing it; and the prose bullets describe both of T1's statements as <code>balance-10</code> where the
+      code block correctly shows <code>+10</code> for the second.</p>
+      <div class="fix"><b>Fix</b>Restore <code>[456]</code> and paste the capture verbatim, including the unblock and rollback lines.</div>
+    </div>
+
+    <div class="f" id="h12">
+      <div class="f-head"><span class="chip c-high">H12</span><h3>DB-004's schedule contradicts its own transcript and its own table</h3></div>
+      <p class="loc">blog/2025-04-23-db-isolation-004-lost-updates.mdx:63–72</p>
+      <div class="vs">
+        <div class="claim"><h5>Schedule diagram</h5><p>SELECT, SELECT, <code>UPDATE 80</code>, <code>UPDATE 150</code>, COMMIT, COMMIT — both writes land before either commit.</p></div>
+        <div class="actual"><h5>Transcript &amp; ASCII table</h5><p>SELECT, SELECT, <code>UPDATE 80</code>, <b>COMMIT</b>, <code>UPDATE 150</code>, COMMIT — matching <code>out/lost-update-rc.txt</code> exactly.</p></div>
+      </div>
+      <p>Not cosmetic. The diagram's ordering is W1 → W2 with neither committed — a <b>dirty write</b>, which
+      DB-002 and DB-003 just spent two posts proving PostgreSQL cannot reach. In real PostgreSQL, T2's
+      UPDATE blocks on T1's row lock and cannot execute where the diagram places it. The post's own thesis
+      sentence — “both wrote after their predecessor committed” — is falsified by the diagram two lines below it.</p>
+      <div class="fix"><b>Fix</b>Reorder to SELECT, SELECT, UPDATE 80, COMMIT, UPDATE 150, COMMIT; keep <code>highlight</code> on <code>UPDATE 150</code>; add <code>sessions</code>, <code>title</code> and <code>caption</code> for consistency.</div>
+    </div>
+
+
+    <div class="f" id="h13">
+      <div class="f-head"><span class="chip c-high">H13</span><h3>DB-001's verification snippet prints output PostgreSQL never produces</h3></div>
+      <p class="loc">blog/2025-04-21-db-isolation-001-dirty-reads.mdx:118–124 · scratchpad/lab/out/dirty-read.txt</p>
+      <div class="vs">
+        <div class="claim"><h5>Post prints</h5><p><code>SHOW transaction_isolation;</code><br>→ <code>read committed</code><br><br>Framed as: “PostgreSQL says so out loud.”</p></div>
+        <div class="actual"><h5>Transcript shows</h5><p><code>SHOW transaction_isolation;</code><br>→ <code>read uncommitted</code><br><br>The GUC stores what you asked for; only the <em>behaviour</em> maps to read committed.</p></div>
+      </div>
+      <p>This is worse than a wrong value, because it inverts the post's own point. PostgreSQL does
+      <b>not</b> announce the downgrade — it accepts the setting, reports it back verbatim, and quietly
+      behaves as read committed anyway. The invented output replaces the genuinely interesting fact
+      (the downgrade is <em>invisible</em>) with a tidier one that is false.</p>
+      <p>It also contradicts this very post's own <code>&lt;SqlSessions&gt;</code> block, which correctly shows
+      <code>read uncommitted</code>. The error survived because it lives in a hand-authored fenced code
+      block rather than a component fed from a capture — which is precisely why a transcript-versus-component
+      check did not catch it.</p>
+      <div class="fix"><b>Fix</b>Print the real <code>read uncommitted</code> output, and rewrite the surrounding sentence: the setting is accepted and echoed back, and nothing warns you — that is the point, not a spoken downgrade.</div>
+    </div>
+
+    <div class="f" id="h14">
+      <div class="f-head"><span class="chip c-high">H14</span><h3>DB-004 passes a nonexistent <code>title</code> prop to SqlSessions, four times</h3></div>
+      <p class="loc">blog/2025-04-23-db-isolation-004-lost-updates.mdx:83, 104, 140, 161 · kit/SqlSessions.tsx</p>
+      <pre><code>title="READ COMMITTED — silent loss"
+title="REPEATABLE READ — SQLSTATE 40001"
+title="Fix 1 — SELECT FOR UPDATE (blocking)"
+title="Fix 2 — atomic UPDATE balance = balance ± delta"</code></pre>
+      <p>Verified: <code>SqlSessionsProps</code> declares <code>sessions</code>, <code>steps</code>,
+      <code>isolation</code>, <code>caption</code> and <code>className</code> — and has <b>no <code>title</code>
+      at all</b> (zero occurrences of the string in the file). All four are silently dropped.</p>
+      <p>The consequence lands squarely on this post's structure: DB-004 is the one post built around
+      <em>four</em> parallel SQL blocks — the broken case, the RR case, and two fixes. Those four headings
+      are what tells the reader which is which. They render unlabelled, so the post's central comparison
+      arrives as four visually identical blocks.</p>
+      <div class="fix"><b>Fix</b>Rename all four to <code>caption</code>, or add a <code>title</code> prop to the kit component. Given the labels are headings rather than trailing notes, adding <code>title</code> to <code>SqlSessions</code> is the better shape — and it is the prop DB-004 clearly expected to exist.</div>
+    </div>
+
+    <section id="medium">
+      <div class="sec-head"><h2>Medium</h2><span class="count">13 findings</span></div>
+      <ul class="compact">
+        <li><span class="cid">M1</span><div><b>DB-007 is dated 2026-08-22 and lands first on the entire blog</b><p>Fifteen months ahead of the rest. Reader order becomes DB-007, then ~11 unrelated posts, then DB-010 … DB-001. The post that exists to explain the machinery behind the previous six is the first thing anyone sees. Set <code>date: 2025-05-10</code> and rename the file; the slug is frozen and unaffected. <b>Warning:</b> DB-008's frontmatter date deliberately differs from its filename and is load-bearing for ordering — do not "fix" it without also renaming.</p></div></li>
+        <li><span class="cid">M2</span><div><b>DB-007 has no truncation marker</b><p>Combined with M1, the entire post — two mermaid diagrams, five code blocks — renders inline at the top of the blog index.</p></div></li>
+        <li><span class="cid">M3</span><div><b>DB-008's decision tree omits the <code>xmin ≥ snapshot xmax</code> branch</b><p>The prose makes the point; the flowchart tests it only on the xmax path. A tuple created by a transaction above the snapshot's xmax is committed and not in xip, so the tree routes it to VISIBLE — wrong, in the diagram the post calls highest-leverage.</p></div></li>
+        <li><span class="cid">M4</span><div><b>DB-008's “uncommitted 110 in earlier posts” points nowhere</b><p>110 appears in no earlier post; it comes from this post's own visualiser.</p></div></li>
+        <li><span class="cid">M5</span><div><b>DB-004 imports <code>LostUpdateV1</code> and never renders it</b><p><code>git log -S</code> confirms it has never been rendered in any commit — this predates the build-fix commit. DB-004 is the only Part I post with no animation at all.</p></div></li>
+        <li><span class="cid">M6</span><div><b>DB-006 imports <code>AnomalyMatrix</code> and never renders it</b><p>This is the post whose entire payoff is the Repeatable-read × Phantom-read cell reading “Allowed, but not in PG” — the exact cell the highlight prop was built to light up.</p></div></li>
+        <li><span class="cid">M7</span><div><b>The keystone skips lost updates, and nothing explains the RR abort mechanically</b><p>The reader has seen <code>40001</code> in three posts and is never told how the snapshot machinery produces it. The visibility tree arbitrates only what a reader <em>sees</em>; the RR write conflict is an xmax check at update time. DB-009 then builds on that mechanism — introduced for the first time in the post meant to show its limits. One subsection in DB-008 closes the largest mechanical gap in the arc.</p></div></li>
+        <li><span class="cid">M8</span><div><b>DB-007 shows <code>lp_flags = 2</code> but explains only <code>0</code></b><p><code>2</code> is <code>LP_REDIRECT</code>, produced by HOT pruning. HOT is never mentioned, though the post's own page dump is evidence of it and HOT is the single biggest qualifier on the post's thesis.</p></div></li>
+        <li><span class="cid">M9</span><div><b>DB-010 says a reader “would wait” at READ COMMITTED</b><p>Readers never wait in PostgreSQL — as DB-001, DB-005, DB-007 and DB-008 all state. Delete “wait or”.</p></div></li>
+        <li><span class="cid">M10</span><div><b>DB-009 contains an abandoned sentence</b><p>“If T1 reads a value written… more precisely, draw edges…” — half-written, in the paragraph introducing the post's key concept. The same figure has an unconnected mermaid <code>note</code> node that floats free, and a code comment ending <code>-- now ≥ 1 guaranteed?</code> in what is presented as a working remedy.</p></div></li>
+        <li><span class="cid">M11</span><div><b>DB-006 misattributes predicate locking to §13.7</b><p>§13.7 is about short-term internal page locks per access method. The correct citation is §13.2.3/13.4.1. Substance right, citation wrong.</p></div></li>
+        <li><span class="cid">M12</span><div><b>DB-010 has no <code>authors:</code> key</b><p>The finale publishes without a byline; the other nine all carry one.</p></div></li>
+        <li><span class="cid">M13</span><div><b>DB-010's flowchart recommends RR for phantoms, which DB-006 disproved</b><p>In PostgreSQL, REPEATABLE READ already kills phantoms; write skew alone is the escalation trigger to SSI.</p></div></li>
+      </ul>
+    </section>
+
+    <section id="low">
+      <div class="sec-head"><h2>Low</h2><span class="count">11 items</span></div>
+      <ul class="lows">
+        <li>Duplicated H1s in DB-004, DB-007 and DB-009 repeat the frontmatter title and add a spurious top-level TOC entry; the other seven don't.</li>
+        <li><code>current</code> prop missing on DB-004, 007, 009, 010 — the “N of 10” indicator appears on six posts and vanishes on four.</li>
+        <li>DB-009's SeriesNav slugs lack a leading <code>/</code>. Harmless today (Docusaurus normalises) but the only post doing it, and it breaks under <code>trailingSlash: true</code>.</li>
+        <li>DB-009 dead links: <code>[DB-008](#)</code> links to the top of the current page; <code>[Part I](/)</code> points at the blog index.</li>
+        <li>Unused imports: <code>TupleChain</code> (007), <code>Verdict</code> (008), <code>IsoBadge</code>/<code>Verdict</code> (010).</li>
+        <li>Undefined tags <code>postgres</code> (all ten) and <code>locking</code> (002, 003, 006) produce nine build warnings.</li>
+        <li>DB-006 name mismatch: the diagrams say Charlie, the SQL inserts <code>'cy'</code> — faithful to the transcript, but a reader will pause.</li>
+        <li>DB-003 number mismatch: the hook and schedule use 120/80; the SQL uses 1000→800.</li>
+        <li>DB-005 invents a <code>T2 COMMIT</code> step not present in the capture (the writer ran autocommit). Behaviourally identical, but uncaptured.</li>
+        <li>DB-005's final step is labelled <code>tx: "T1"</code> after T1 has already committed, with no <code>BEGIN</code> — it is a new transaction.</li>
+        <li>DB-007 phrasing: “one live row occupying 16 kB” is <code>pg_table_size</code>, the whole relation; and <code>t_ctid</code> is described as both physical location and forward pointer.</li>
+      </ul>
+    </section>
+
+    <section id="verified">
+      <div class="sec-head"><h2>Verified correct</h2><span class="count">do not re-check</span></div>
+      <ul class="oks">
+        <li><b>Commit <code>e38839d</code> lost no content.</b> My earlier suspicion was a false alarm. The 259/−90 diff is a mechanical port of <code>&lt;SqlSessions transcript&gt;</code> to the <code>steps</code> array API. All three fixes survive with tradeoff prose intact: <code>SELECT FOR UPDATE</code> (blocks), atomic arithmetic (no round trip, can't express complex logic), RR + retry (throughput variance, external side effects).</li>
+        <li><b>The DB-002 editorial constraint is fully satisfied</b>, and handled better than required — <code>DirtyWritesTimeline</code> is no longer imported by any post, replaced by an inline kit <code>&lt;Timeline&gt;</code> with an explicit caveat and the closing caption “Step 6 is the frame PostgreSQL never reaches.” This is the model the other posts should have followed.</li>
+        <li><b>The original anomaly-conflation bug is fixed.</b> DB-002 defines W1(x)→W2(x) correctly and contrasts it against W1(x)→R2(x); the distinction is consistent across DB-001, 002 and 005.</li>
+        <li>All five DB-004 SQL transcripts match their captures exactly, including the RR error landing on the UPDATE.</li>
+        <li>DB-001, 002, 005 and 006 transcripts match, including the RR phantom's “still 2 inside, 3 after”.</li>
+        <li>DB-008's snapshot numbers are exact: <code>935:937:935</code>, A=935, B=936, C reads 100 not 999.</li>
+        <li>DB-009's write-skew transcripts are exact, including “Canceled on identification as a pivot, during commit attempt”.</li>
+        <li>DB-007's tuple output is faithful — ctid walk, 16 kB, <code>heap_page_items</code> and post-VACUUM dumps.</li>
+        <li>Every manual quote <em>except</em> DB-005's is genuine, checked whitespace-normalised.</li>
+        <li><code>AnomalyMatrix</code> data is correct — all 16 cells match Table 13.1.</li>
+        <li>Four other visualisers (<code>PhantomReadVisualiser</code>, <code>NonRepetableRead</code>, <code>MvccVisibilityRules</code>, <code>TransactionsV5</code>) <em>do</em> match their posts' descriptions.</li>
+        <li>The SeriesNav chain is otherwise unbroken and correctly ordered, every slug resolving. H7 is the only break.</li>
+        <li>All markdown internal links use <code>/&lt;slug&gt;</code>, never <code>/blog/&lt;slug&gt;</code>.</li>
+        <li><s style="color:var(--mute)">No component is passed a prop its interface rejects, other than H7.</s> <b>Retracted</b> — see H14; <code>title</code> is passed to <code>SqlSessions</code> four times and does not exist.</li>
+      </ul>
+    </section>
+
+    <section id="verdict">
+      <div class="sec-head"><h2>Assessment</h2><span class="count">and post map</span></div>
+      <div class="verdict">
+        <h2>The arc holds</h2>
+        <p>Anomalies → machine → limits is real and well-motivated. DB-002's dirty-read/dirty-write
+        contrast table, DB-006's row-versus-predicate scope argument, and DB-008's “one sentence explains
+        six posts” line are genuinely good technical writing. Where the prose is grounded in the captured
+        transcripts, it is accurate to the character.</p>
+        <p><b>The biggest gap is that nobody watched the animations</b> — one root cause, four instances,
+        and worse than a factual slip because these are the posts' centerpieces. The reader is told to
+        look, told what they will see, and sees something else.</p>
+        <p><b>A close second: the keystone is the least reliable post.</b> DB-008 carries the predicate-lock
+        error that contradicts DB-006, the cmin/cmax error, a hole in its own flagship flowchart, a
+        dangling cross-reference, and it declines to explain the one anomaly whose mechanism the next post
+        then assumes. It is the post the series is built to arrive at, and the one most in need of a second pass.</p>
+        <p>Fix H1/H2/H3/H12, then H4/H5/H6/H8, then H7 — and the series is in good shape.</p>
+      </div>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>Post</th><th>File</th><th>Findings</th></tr></thead>
+          <tbody>
+            <tr><td><b>DB-001</b> Dirty Reads</td><td class="mono">…001-dirty-reads.mdx</td><td>H1, H13</td></tr>
+            <tr><td><b>DB-002</b> Dirty Writes p1</td><td class="mono">…002-dirty-writes.mdx</td><td>H11</td></tr>
+            <tr><td><b>DB-003</b> Dirty Writes p2</td><td class="mono">…003-dirty-writes2.mdx</td><td>H10</td></tr>
+            <tr><td><b>DB-004</b> Lost Updates</td><td class="mono">…004-lost-updates.mdx</td><td>H12, H14, M5</td></tr>
+            <tr><td><b>DB-005</b> Non-repeatable Read</td><td class="mono">…006-non-repetable-read.mdx</td><td>H5</td></tr>
+            <tr><td><b>DB-006</b> Phantom Reads</td><td class="mono">…008-phantom-reads.mdx</td><td>M6, M11</td></tr>
+            <tr><td><b>DB-007</b> Tuple Versions</td><td class="mono">mvcc-tuple-versions.mdx</td><td>H7, M1, M2, M8</td></tr>
+            <tr><td><b>DB-008</b> Visibility Rules <em>(keystone)</em></td><td class="mono">…007-visibility-rules.mdx</td><td>H4, H8, M3, M4, M7</td></tr>
+            <tr><td><b>DB-009</b> Write Skew / SSI</td><td class="mono">…009-mvcc-dirty-writes.mdx</td><td>H2, H6, M10</td></tr>
+            <tr><td><b>DB-010</b> Finale</td><td class="mono">…010-dual-anomalies.mdx</td><td>H3, H9, M9, M12, M13</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script>
+(function(){
+  var links = Array.prototype.slice.call(document.querySelectorAll('.rail a'));
+  var targets = links.map(function(a){ return document.querySelector(a.getAttribute('href')); });
+  if(!('IntersectionObserver' in window)) return;
+  var seen = {};
+  var io = new IntersectionObserver(function(entries){
+    entries.forEach(function(e){ seen[e.target.id] = e.isIntersecting; });
+    for(var i=0;i<targets.length;i++){
+      if(targets[i] && seen[targets[i].id]){
+        links.forEach(function(l){ l.classList.remove('on'); });
+        links[i].classList.add('on');
+        break;
+      }
+    }
+  }, { rootMargin:'0px 0px -70% 0px' });
+  targets.forEach(function(t){ if(t) io.observe(t); });
+})();
+</script>
