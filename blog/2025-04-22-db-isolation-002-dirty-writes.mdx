@@ -11,10 +11,10 @@ import TOCInline from '@theme/TOCInline';
 
 <TOCInline toc={toc} />
 
-import DirtyWritesTimeline from "../src/components/Database/DirtyWritesTimeline";
 import {
   AnomalyMatrix,
   Schedule,
+  Timeline,
   SqlSessions,
   IsoBadge,
   Verdict,
@@ -65,22 +65,48 @@ Note step 5. T2 reads **1000**, not 800. T2 does not see T1's uncommitted write,
 
 ## What a database without row locks would do
 
-The animation below walks that schedule step by step and ends on the caption **"Dirty Write Occurred!"**.
+Play the same schedule below, one step at a time, and watch the bottom lane: the value the row actually holds.
 
-Read that caption literally, because it matters: the animation depicts a **hypothetical storage engine with no row-level locking** — an engine where a writer simply overwrites whatever is in the slot. It is not PostgreSQL. PostgreSQL cannot reach that final frame, and the SQL transcript in the next section is the proof.
-
-The animation is still worth watching, because you need to see the failure mode clearly before you can appreciate what PostgreSQL spends to avoid it.
+One caveat before you do, and it matters. What you are watching is a **hypothetical storage engine with no row-level locking** — one where a writer simply overwrites whatever is in the slot. It is not PostgreSQL. PostgreSQL cannot reach the final frame, and the SQL transcript in the next section is the proof. It is still worth watching, because you need to see the failure mode clearly before you can appreciate what PostgreSQL spends to avoid it.
 
 <WatchFor
   items={[
-    "At step 4, T1 has written 800 but has not committed. The row is now claimed by an in-flight transaction.",
-    "At step 6, T2 reads 1000 — the committed value. T2 never sees T1's 800. No dirty read occurs.",
-    "At step 8, T2 writes 700 straight over T1's uncommitted 800. Nothing stops it. That is the dirty write.",
-    "T1's write is now unrecoverable: its 800 is gone from the row while T1 is still running.",
+    "Step 3: T1 has written 800 but has not committed. The row is claimed by an in-flight transaction.",
+    "Step 5: T2 reads 1000, the committed value. T2 never sees T1's 800 — no dirty read.",
+    "Step 6: T2 writes 700 straight over T1's uncommitted 800. Nothing stops it. That is the dirty write.",
   ]}
 />
 
-<DirtyWritesTimeline />
+<Timeline
+  title="Hypothetical engine, no row locks"
+  sessions={["T1", "T2"]}
+  rowLabel="balance"
+  initialValue="1000"
+  steps={[
+    { tx: "T1", op: "BEGIN", note: "T1 starts. The row holds its committed value, 1000." },
+    { tx: "T1", op: "R(balance) → 1000", note: "T1 reads the committed value and computes 1000 − 200." },
+    {
+      tx: "T1",
+      op: "W(balance = 800)",
+      note: "T1 writes 800 and does not commit. The row now holds an uncommitted value.",
+      row: { value: "800", by: "T1", pending: true },
+    },
+    { tx: "T2", op: "BEGIN", note: "T2 starts while T1 is still open." },
+    {
+      tx: "T2",
+      op: "R(balance) → 1000",
+      note: "T2 reads 1000, not 800 — it cannot see T1's uncommitted write. No dirty read here.",
+    },
+    {
+      tx: "T2",
+      op: "W(balance = 700)",
+      highlight: true,
+      note: "T2 writes 700 on top of T1's uncommitted 800. Two uncommitted writes have now been layered on one row — the dirty write. T1's 800 is gone while T1 is still running.",
+      row: { value: "700", by: "T2", pending: true },
+    },
+  ]}
+  caption="Dashed chips are uncommitted. Step 6 is the frame PostgreSQL never reaches — its row lock parks T2 there instead."
+/>
 
 ## What PostgreSQL actually does
 

@@ -7,6 +7,7 @@
 
 export { default as AnomalyMatrix } from './AnomalyMatrix';
 export { default as Schedule } from './Schedule';
+export { default as Timeline } from './Timeline';
 export { default as SqlSessions } from './SqlSessions';
 export { default as Tuple, TupleChain } from './Tuple';
 export { default as Snapshot } from './Snapshot';
@@ -38,3 +39,4 @@ export type { WatchForProps } from './WatchFor';
 export type { SeriesNavProps, SeriesLink } from './SeriesNav';
 
 export * from './tokens';
+export type { TimelineProps, TimelineStep, TimelineRowState } from './Timeline';
