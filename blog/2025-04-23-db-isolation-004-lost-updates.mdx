@@ -1,17 +1,336 @@
 ---
-slug: "database-isolation-visualised-lost-updates"
-title: "DB-004: Lost updates"
-date: 2025-05-20T00:00:00+00:00
-authors: [abeeshake] 
-tags: [ databases, transactions]
+slug: database-isolation-visualised-lost-updates
+title: DB-004: Lost Updates
+authors: [abhishek]
+tags: [databases, transactions, mvcc, postgres]
 draft: true
 ---
 
-
 import TOCInline from '@theme/TOCInline';
+import { Schedule, SqlSessions, WatchFor, SeriesNav } from '../src/components/Database/kit';
+import LostUpdateV1 from '../src/components/Database/LostUpdateV1';
+
+# DB-004: Lost Updates
+
+Two deposits hit the same account. Both succeed. One of them vanishes.
+
+This is a **lost update** — and it's the first anomaly in this series that doesn't need any dirty reads or dirty writes to happen. Every transaction here is well-behaved. Every read sees committed data. Every write lands. And the money still disappears.
+
+<SqlSessions
+  sessions={['T1', 'T2']}
+  transcript={`
+  [T1] BEGIN
+        -- BEGIN
+
+  [T2] BEGIN
+        -- BEGIN
+
+  [T1] SELECT balance FROM accounts WHERE id=1
+        balance
+        -------
+        100    
+        (1 row)
+
+  [T2] SELECT balance FROM accounts WHERE id=1
+        balance
+        -------
+        100    
+        (1 row)
+
+  [T1] UPDATE accounts SET balance = 80 WHERE id=1
+        -- UPDATE 1
+
+  [T1] COMMIT
+        -- COMMIT
+
+  [T2] UPDATE accounts SET balance = 150 WHERE id=1
+        -- UPDATE 1
+
+  [T2] COMMIT
+        -- COMMIT
+
+  --- final state ---
+  id | holder | balance
+  ---+--------+--------
+  1  | alice  | 150    
+  (1 row)
+  `}
+/>
+
+Alice started with $100. T1 withdrew $20, T2 deposited $50. The correct answer is $130. The database says $150. The withdrawal never happened — not because anything failed, but because nothing ever noticed.
 
 <TOCInline toc={toc} />
 
-import FullScreenLostUpdateVisualizer from "../src/components/Database/FullScreenLostUpdateVisualizer";
+{/* truncate */}
 
-<FullScreenLostUpdateVisualizer />
+## The shape of the bug
+
+Lost updates are **read-modify-write** races. The application does three things:
+
+```sql
+-- read
+SELECT balance FROM accounts WHERE id = 1;
+-- modify (in application code)
+new_balance = balance - 20;
+-- write
+UPDATE accounts SET balance = 80 WHERE id = 1;
+```
+
+The read-modify-write is *not* atomic, even though each individual statement is. Two transactions can interleave anywhere between the read and the write, and whichever one commits last silently overwrites the other's work.
+
+| Step | T1 | T2 | Notes |
+| ---- | -- | -- | ----- |
+| R1   | `SELECT balance` → **100** | | committed data |
+| R2   | | `SELECT balance` → **100** | committed data |
+| W1   | `SET balance = 80`, commit | | UPDATE 1 |
+| W2   | | `SET balance = 150`, commit | UPDATE 1 |
+
+No dirty anything. Both transactions read only committed values, both wrote after their predecessor committed. This is exactly what READ COMMITTED permits — and it's still wrong. That's why lost updates are the first anomaly in this series that survives correct-looking code: the code passes every isolation check you'd think to run, and the invariant ("balance is consistent with all applied operations") breaks anyway.
+
+<Schedule
+  steps={[
+    { t: 1, session: 'T1', label: 'SELECT balance', detail: 'reads 100' },
+    { t: 2, session: 'T2', label: 'SELECT balance', detail: 'reads 100' },
+    { t: 3, session: 'T1', label: 'UPDATE balance = 80', detail: '100 − 20' },
+    { t: 4, session: 'T2', label: 'UPDATE balance = 150', detail: '100 + 50 — overwrites T1' },
+    { t: 5, session: 'T1', label: 'COMMIT', detail: 'balance = 80' },
+    { t: 6, session: 'T2', label: 'COMMIT', detail: 'balance = 150 — the $20 is gone' },
+  ]}
+/>
+
+## What PostgreSQL actually does
+
+Let's replay the exact schedule against real PostgreSQL at both default-ish levels.
+
+### READ COMMITTED: the update is genuinely lost
+
+At READ COMMITTED, `UPDATE ... SET balance = 150` finds the row version written by T1, takes the lock, applies its own arithmetic computed from the *stale* snapshot, and commits. No error, no warning:
+
+<SqlSessions
+  title="READ COMMITTED — silent loss"
+  sessions={['T1', 'T2']}
+  transcript={`
+  [T1] BEGIN
+        -- BEGIN
+
+  [T2] BEGIN
+        -- BEGIN
+
+  [T1] SELECT balance FROM accounts WHERE id=1
+        balance
+        -------
+        100    
+        (1 row)
+
+  [T2] SELECT balance FROM accounts WHERE id=1
+        balance
+        -------
+        100    
+        (1 row)
+
+  [T1] UPDATE accounts SET balance = 80 WHERE id=1
+        -- UPDATE 1
+
+  [T1] COMMIT
+        -- COMMIT
+
+  [T2] UPDATE accounts SET balance = 150 WHERE id=1
+        -- UPDATE 1
+
+  [T2] COMMIT
+        -- COMMIT
+
+  --- final state ---
+  id | holder | balance
+  ---+--------+--------
+  1  | alice  | 150    
+  (1 row)
+  `}
+/>
+
+Final balance: **150**. The `-20` is simply gone.
+
+### REPEATABLE READ: you get an error instead
+
+Bump to REPEATABLE READ and PostgreSQL's MVCC machinery refuses to play along. T2's `UPDATE` tries to overwrite a row that was modified by a transaction that committed after T2's snapshot was taken. It can't — that would violate snapshot consistency — so instead of silently proceeding it raises a serialization failure:
+
+<SqlSessions
+  title="REPEATABLE READ — SQLSTATE 40001"
+  sessions={['T1', 'T2']}
+  transcript={`
+  [T1] BEGIN
+        -- BEGIN
+
+  [T2] BEGIN
+        -- BEGIN
+
+  [T1] SELECT balance FROM accounts WHERE id=1
+        balance
+        -------
+        100    
+        (1 row)
+
+  [T2] SELECT balance FROM accounts WHERE id=1
+        balance
+        -------
+        100    
+        (1 row)
+
+  [T1] UPDATE accounts SET balance = 80 WHERE id=1
+        -- UPDATE 1
+
+  [T1] COMMIT
+        -- COMMIT
+
+  [T2] UPDATE accounts SET balance = 150 WHERE id=1
+        !! SerializationFailure: could not serialize access due to concurrent update
+
+  [T2] COMMIT
+        -- ROLLBACK
+
+  --- final state ---
+  id | holder | balance
+  ---+--------+--------
+  1  | alice  | 80     
+  (1 row)
+  `}
+/>
+
+```
+ERROR: could not serialize access due to concurrent update
+SQLSTATE: 40001
+```
+
+Notice what changed: the anomaly didn't get "prevented", it got made **visible**. T1's update survives ($80), T2's transaction aborts, and your application now has to decide what to do about it. That decision is the retry loop we'll come back to below.
+
+## Three fixes, three costs
+
+There are three standard ways out of a lost update. Each one trades something different away.
+
+| Fix | How it works | What it costs |
+| --- | ------------ | ------------- |
+| **`SELECT ... FOR UPDATE`** | Lock the row at read time; T2 blocks until T1 commits | Blocks — every concurrent toucher queues up behind the lock holder |
+| **Atomic `SET balance = balance - 20`** | Push the arithmetic into the statement; no app-side read needed | No round trip, but you lose the ability to compute complex logic in the app |
+| **REPEATABLE READ + retry loop** | Let the conflict happen; catch SQLSTATE `40001` and retry the whole transaction | Retries — under contention you can spin, and every retried transaction redoes its work |
+
+### Fix 1: `FOR UPDATE` — correct because nobody else can be reading while you're writing
+
+Take the row lock explicitly at read time. T2's identical `SELECT ... FOR UPDATE` blocks until T1 finishes, then re-reads the fresh value:
+
+<SqlSessions
+  title="Fix 1 — SELECT FOR UPDATE (blocking)"
+  sessions={['T1', 'T2']}
+  transcript={`
+  [T1] BEGIN
+        -- BEGIN
+
+  [T2] BEGIN
+        -- BEGIN
+
+  [T1] SELECT balance FROM accounts WHERE id=1 FOR UPDATE
+        balance
+        -------
+        100    
+        (1 row)
+
+  [T2] SELECT balance FROM accounts WHERE id=1 FOR UPDATE
+        >> BLOCKED  wait=Lock/transactionid  blocked_by_pid=[430]
+
+  [T1] UPDATE accounts SET balance = 100 - 20 WHERE id=1
+        -- UPDATE 1
+
+  [T1] COMMIT
+        -- COMMIT
+        >> [T2] unblocked: SELECT balance FROM accounts WHERE id=1 FOR UPDATE
+        balance
+        -------
+        80     
+        (1 row)
+
+  [T2] UPDATE accounts SET balance = 80 + 50 WHERE id=1
+        -- UPDATE 1
+
+  [T2] COMMIT
+        -- COMMIT
+
+  --- final state ---
+  id | holder | balance
+  ---+--------+--------
+  1  | alice  | 130    
+  (1 row)
+  `}
+/>
+
+$130. Correct. But note what T2 did: it *waited*. Under heavy concurrency on hot rows, `FOR UPDATE` turns your throughput into a queue.
+
+### Fix 2: atomic update — correct because there's no gap to race through
+
+Collapse read-modify-write into one statement and let PostgreSQL do the arithmetic against the current row value:
+
+<SqlSessions
+  title="Fix 2 — atomic UPDATE balance = balance ± delta"
+  sessions={['T1', 'T2']}
+  transcript={`
+  [T1] BEGIN
+        -- BEGIN
+
+  [T2] BEGIN
+        -- BEGIN
+
+  [T1] UPDATE accounts SET balance = balance - 20 WHERE id=1
+        -- UPDATE 1
+
+  [T2] UPDATE accounts SET balance = balance + 50 WHERE id=1
+        >> BLOCKED  wait=Lock/transactionid  blocked_by_pid=[414]
+
+  [T1] COMMIT
+        -- COMMIT
+        >> [T2] unblocked: UPDATE accounts SET balance = balance + 50 WHERE id=1
+        -- UPDATE 1
+
+  [T2] COMMIT
+        -- COMMIT
+
+  --- final state ---
+  id | holder | balance
+  ---+--------+--------
+  1  | alice  | 130    
+  (1 row)
+  `}
+/>
+
+Also $130. There's no separate read step, so there's no window where two transactions hold the same stale number. This is the cheapest fix when the logic fits in an expression — but as soon as the new value depends on anything else you've fetched (other tables, external services, user input validation), the atomic form stops being available and you're back to fixes 1 or 3.
+
+### Fix 3: REPEATABLE READ + retry — correct because failure is loud and recoverable
+
+Keep optimistic concurrency: run at REPEATABLE READ, expect `40001` under conflict, catch it, and rerun the whole transaction from scratch:
+
+```sql
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT balance FROM accounts WHERE id = 1;
+-- compute in app
+UPDATE accounts SET balance = <computed> WHERE id = 1;
+COMMIT;
+-- on ERROR 40001: ROLLBACK happened automatically → BEGIN again
+```
+
+This is the pattern Chapter 13.5 of the PostgreSQL docs calls *serialization failure handling*: treat `40001` as "your transaction never happened, try again". The cost is throughput variance — under sustained contention, retries multiply work, and if the transaction has side effects outside the database (emails sent, HTTP calls made) those side effects must also be undoable or deferred until after commit.
+
+## Watch for
+
+<WatchFor
+  items={[
+    'Any ORM pattern like `entity.balance -= 20; save(entity)` — that\'s read-modify-write with a hidden gap.',
+    'A read followed later by a write to the same row inside one transaction at READ COMMITTED.',
+    '`UPDATE ... SET x = <literal>` where `<literal>` came from an earlier SELECT in the same transaction.',
+    'Silent success at READ COMMITTED vs `ERROR 40001` at REPEATABLE READ — same schedule, opposite outcomes.',
+    'Retry loops that don\'t check specifically for SQLSTATE 40001 (retrying on other errors masks real bugs).',
+  ]}
+/>
+
+The uncomfortable takeaway: READ COMMITTED — the default in Postgres, Oracle, SQL Server, and most ORMs — happily loses updates. If your code looks correct but balances drift, audit for read-modify-write before you suspect anything exotic.
+
+<SeriesNav
+  prev={{ slug: '/blog/database-isolation-visualised-dirty-writes2', title: 'DB-003: Dirty Writes' }}
+  next={{ slug: '/blog/database-isolation-visualised-non-repeatable-read', title: 'DB-005: Non-repeatable Reads' }}
+/>
