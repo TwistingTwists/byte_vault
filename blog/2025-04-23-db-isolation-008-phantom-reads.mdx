@@ -1,17 +1,188 @@
 ---
 slug: "database-isolation-phantom-read"
-title: "DB-008: Phantom Read"
-date: 2025-06-07T00:01:00+00:00
+title: "DB-006: Phantom Reads — the anomaly you cannot lock away"
+date: 2025-04-23T00:00:00+00:00
 authors: [abeeshake] 
-tags: [ databases, transactions]
+tags: [databases, transactions, locking, postgres, mvcc]
 draft: true
 ---
-
 
 import TOCInline from '@theme/TOCInline';
 
 <TOCInline toc={toc} />
 
-import FullScreenPhantomReadVisualizer from "../src/components/Database/FullScreenPhantomReadVisualizer";
+import {
+  AnomalyMatrix,
+  Schedule,
+  SqlSessions,
+  IsoBadge,
+  Verdict,
+  WatchFor,
+  SeriesNav,
+} from "../src/components/Database/kit";
 
-<FullScreenPhantomReadVisualizer />
+import PhantomReadVisualizer from "../../src/components/Database/PhantomReadVisualiser";
+
+You run the same query twice inside one transaction:
+
+```sql
+SELECT count(*) FROM employees WHERE dept = 'eng';
+```
+
+First time it says **2**. A moment later, same transaction, same query, same table, no one touched a single row you read — and it says **3**.
+
+Nothing you read changed. A row you never read was *added*. Your transaction just gave two different answers to the same question, and if that question was "is there any conflicting booking for this slot?", the second answer can cost real money.
+
+That is a **phantom read**: re-running a query that returns a set of rows satisfying a search condition, and finding that the set has changed because another transaction committed in between (ch13.1).
+
+{/* truncate */}
+
+## Same shape as non-repeatable read. Different scope.
+
+[The previous post](/blog/database-isolation-visualised-non-repeatable-read) covered non-repeatable reads, and the two anomalies are easy to blur together because the schedule is almost identical:
+
+| | Shape | What changed |
+|---|---|---|
+| **Non-repeatable read** | R1(x) → W2(x) commit → R1(x) | A **row** T1 had already read was updated underneath it. |
+| **Phantom read** | R1(predicate) → INSERT2(commit) → R1(predicate) | The **membership** of the set matching T1's predicate grew or shrank. |
+
+This is the key idea of the whole post, so it is worth saying plainly: a non-repeatable read is about a *row* that changed. A phantom is about a *predicate* whose membership changed. Same shape — two reads of the same thing straddling another transaction's commit — but the thing being read has a different scope. In the first case it is an individual row. In the second it is every row that answers a question.
+
+And scope turns out to be everything, for one reason:
+
+**You can lock a row you found. You cannot lock a row that does not exist yet.**
+
+When T1 reads employee id=1 and wants that value frozen, PostgreSQL can put a lock on that specific tuple, and any writer who touches it will queue up behind T1. But when T1 asks "are there any engineers?", the answer involves rows T1 has enumerated — *and all the rows that might be inserted tomorrow morning*. There is no tuple to lock for Charlie, because Charlie has not been inserted. That absence is the entire difficulty of phantom reads, and it is why they get their own entry in Table 13.1 rather than being folded into non-repeatable reads.
+
+## The schedule
+
+<Schedule
+  sessions={["T1", "T2"]}
+  title="Phantom read: two scans of the same predicate"
+  steps={[
+    { tx: "T1", op: "BEGIN" },
+    { tx: "T1", op: "R(dept='eng') → {alice, david}", note: "2 rows match" },
+    { tx: "T2", op: "BEGIN" },
+    { tx: "T2", op: "INSERT charlie, dept='eng'", note: "new member of the set" },
+    { tx: "T2", op: "COMMIT", highlight: true },
+    { tx: "T1", op: "R(dept='eng') → {alice, david, charlie}", note: "3 rows match — the phantom" },
+  ]}
+  caption="No row T1 ever read was modified. The predicate's membership changed out from under it."
+/>
+
+Note what T2 did: an `INSERT` plus a `COMMIT`. Nothing dirty, nothing overwritten, no row T1 holds a claim on was touched. Every individual step is perfectly legal. The wrongness lives in the gap between T1's two scans.
+
+## What PostgreSQL does at READ COMMITTED
+
+Same scenario against PostgreSQL 18.4 at the default <IsoBadge level="READ COMMITTED" /> level. Captured output, not a sketch:
+
+<SqlSessions
+  isolation="READ COMMITTED"
+  sessions={[{ name: "RC" }, { name: "W" }]}
+  steps={[
+    { tx: "RC", sql: "BEGIN;", output: "BEGIN" },
+    {
+      tx: "RC",
+      sql: "SELECT count(*) FROM employees WHERE dept='eng';",
+      output: "count\n-------\n    2\n(1 row)",
+    },
+    {
+      tx: "W",
+      sql: "INSERT INTO employees(name,dept) VALUES ('cy','eng');",
+      output: "INSERT 0 1",
+      note: "The writer commits immediately after; the new row joins the set.",
+    },
+    {
+      tx: "RC",
+      sql: "SELECT count(*) FROM employees WHERE dept='eng';",
+      output: "count\n-------\n    3\n(1 row)",
+      note: "The phantom. Same transaction, same predicate, a different answer.",
+    },
+    { tx: "RC", sql: "COMMIT;", output: "COMMIT" },
+  ]}
+  caption="Final state: count = 3. At READ COMMITTED each statement takes a fresh snapshot, so the committed insert is visible to the second SELECT."
+/>
+
+At <IsoBadge level="READ COMMITTED" /> this is not even a bug — it is the documented contract. Each statement takes a **fresh snapshot** of the database as of the start of that statement (13.2.1). Between the two `SELECT`s, a commit happened, so the second statement's snapshot legitimately includes it. If your application needs two queries in one transaction to agree with each other, READ COMMITTED does not promise that — not for rows, and certainly not for sets.
+
+## What PostgreSQL does at REPEATABLE READ — and why it diverges from the standard
+
+Now the same transcript at <IsoBadge level="REPEATABLE READ" />:
+
+<SqlSessions
+  isolation="REPEATABLE READ"
+  sessions={[{ name: "RR" }, { name: "W" }]}
+  steps={[
+    { tx: "RR", sql: "BEGIN ISOLATION LEVEL REPEATABLE READ;", output: "BEGIN" },
+    {
+      tx: "RR",
+      sql: "SELECT count(*) FROM employees WHERE dept='eng';",
+      output: "count\n-------\n    2\n(1 row)",
+      note: "This statement takes the transaction's snapshot. It is now frozen.",
+    },
+    {
+      tx: "W",
+      sql: "INSERT INTO employees(name,dept) VALUES ('cy','eng');",
+      output: "INSERT 0 1",
+    },
+    {
+      tx: "RR",
+      sql: "SELECT count(*) FROM employees WHERE dept='eng';",
+      output: "count\n-------\n    2\n(1 row)",
+      note: "Still 2. The snapshot predates the insert, so 'cy' is invisible — no phantom.",
+    },
+    { tx: "RR", sql: "COMMIT;", output: "COMMIT" },
+  ]}
+  caption="Final state: count = 3 — but only after RR's snapshot ended. Inside the transaction, the answer never moved."
+/>
+
+The answer stays at 2 for the life of the transaction, because <IsoBadge level="REPEATABLE READ" /> takes its snapshot once, at the first statement, and keeps it until commit. The new row simply isn't in that snapshot's world.
+
+Here is the part worth underlining. Table 13.1 says phantoms are **"Allowed, but not in PG"** at Repeatable Read. Read that footnote carefully, because it is the second big PostgreSQL-specific payoff of this series (the first was READ UNCOMMITTED silently behaving as READ COMMITTED):
+
+> The table also shows that PostgreSQL's Repeatable Read implementation does not allow phantom reads. This is acceptable under the SQL standard because the standard specifies which anomalies must not occur at certain isolation levels; higher guarantees are acceptable.
+
+On many databases — including ones that implement REPEATABLE READ exactly as the SQL standard describes it via locking — a phantom **can** appear at REPEATABLE READ. In PostgreSQL it cannot. MVCC snapshots make it structurally impossible: a transaction at RR sees one consistent version of the entire database, and a set is just part of that version. You get a stronger guarantee than the level's name promises, for free, as a side effect of the architecture.
+
+<Verdict kind="prevented">
+  At REPEATABLE READ, the phantom is unreachable: the transaction's frozen snapshot predates the insert, so the second COUNT returns the same 2. At READ COMMITTED the phantom occurs by design — per-statement snapshots mean the second query sees the committed row.
+</Verdict>
+
+## Why you cannot just lock your way out (at least, not with row locks)
+
+Suppose you tried to prevent the phantom at READ COMMITTED using locking alone, the way dirty writes are prevented. The plan falls apart at step one:
+
+- For the rows you found — alice, david — you can take `SELECT ... FOR SHARE` locks. Fine.
+- For the row that gets inserted next — cy — there is nothing to lock. It does not exist. No tuple, no lock target, no queue for the inserter to wait in.
+
+Section 13.7 describes how PostgreSQL handles this tension through indexes: predicate-level protection would require locking ranges of the index where matching rows *could* appear, which is the approach some systems take (predicate locks, next-key locks). PostgreSQL chose differently — it doesn't do predicate locking at REPEATABLE READ at all; it makes phantoms impossible with snapshots instead, and reserves true serializability for SERIALIZABLE, which uses SSI to catch the dangerous read-write patterns that plain snapshots miss.
+
+So the honest summary of the landscape is:
+
+- **READ COMMITTED**: phantoms happen. Protect yourself in the application — re-check, use atomic operations, or escalate the isolation level when a check-then-act across a *set* matters.
+- **REPEATABLE READ**: phantoms impossible, free, PG-specific divergence from the standard.
+- The classic money-losing shape — `SELECT count(*) ... ; if zero, then INSERT booking` — is unsafe at RC precisely because the check and the act see different worlds. Two transactions can both count zero and both insert. Locking the rows you counted locks nothing that matters.
+
+## Watch it happen
+
+The visualiser below replays the same shape: T1 scans Engineering twice, T2 inserts and commits Charlie in between. Watch the scan log — the first scan records 2 results, and after T2's commit lands, the identical predicate returns 3. No highlighted row was modified; the *set* grew.
+
+<WatchFor
+  items={[
+    "Step 2: T1's first scan finds Alice and David — 2 rows match the predicate.",
+    "Steps 4–5: T2 inserts Charlie into Engineering and commits. Nothing T1 read was touched.",
+    "Step 6: T1's second scan returns 3 rows. Charlie is the phantom — a row that joined the set between two identical queries.",
+  ]}
+/>
+
+<PhantomReadVisualizer />
+
+Notice again what the animation does *not* show: any conflict on an existing row. That is the fingerprint of a phantom. Non-repeatable read leaves a damaged row behind that you can point at; a phantom leaves only a question whose answer quietly moved. Which is also why snapshots — not locks — are the right tool against them: a snapshot pins the world, predicates included, without needing to enumerate things that don't exist yet.
+
+Where does that snapshot come from? To see the machinery — tuple versions, xmin/xmax, and the visibility rules every anomaly in this series reduces to — the series moves into Part II: [how a row becomes a chain of versions](/blog/mvcc-tuple-versions).
+
+<SeriesNav
+  current={6}
+  prev={{ title: "Non-repeatable Read", slug: "/blog/database-isolation-visualised-non-repeatable-read" }}
+  next={{ title: "A Row Is Not a Row: Tuple Versions", slug: "/blog/mvcc-tuple-versions" }}
+/>
