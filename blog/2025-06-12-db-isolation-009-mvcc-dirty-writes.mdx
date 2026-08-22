@@ -1,0 +1,219 @@
+---
+slug: database-isolation-visualised-mvcc-dirty-writes
+title: "DB-009: Snapshot isolation is not serializable"
+authors: [abhishek]
+tags: [databases, transactions, mvcc, postgres]
+draft: true
+---
+
+import TOCInline from '@theme/TOCInline';
+import { IsoBadge, Verdict, WatchFor, SeriesNav } from '../src/components/Database/kit';
+import MvccDirtyWritesVisualiser from '../src/components/Database/MvccDirtyWritesVisualiser';
+
+# DB-009: Snapshot isolation is not serializable
+
+<TOCInline toc={toc} minHeadingLevel={2} maxHeadingLevel={3} />
+
+Here is the uncomfortable part of this series. Two transactions run at snapshot
+isolation. **Everything commits.** No dirty read, no lost update as defined in
+[Part I](/docs), no unrepeatable read — none of the anomalies we catalogued so
+far occurred. Every session saw a perfectly consistent snapshot, every write was
+based on data that was valid when it was read.
+
+And the end result is still impossible under any serial execution: an invariant
+of your system is broken.
+
+Snapshot isolation prevents *write* conflicts between concurrent transactions.
+It says nothing about *read-write* conflicts — and it turns out those are where
+correctness actually lives.
+
+{/* truncate */}
+
+## Warm-up: a lost update hiding inside SI
+
+The visualiser below demos the classic lost update. Two sessions increment the
+same counter: both `SELECT` the value (say 10) into their snapshot, both compute
+`+1`, both write 11 back. One increment vanishes.
+
+<MvccDirtyWritesVisualiser />
+
+Under plain read committed you can defend against this with
+`SELECT ... FOR UPDATE` or atomic `UPDATE ... SET x = x + 1`. Under snapshot
+isolation Postgres gives you something extra for free: if two transactions
+*modify the same row*, the second one to commit gets a snapshot conflict and
+fails. First-committer-wins.
+
+That check is exactly why people trust snapshot isolation. And it is exactly the
+check that write skew walks straight past.
+
+## Write skew: the two-doctors rota
+
+The canonical example. A hospital rule: **at least one doctor must be on call
+at all times**. Currently Alice and Bob are both on call, which is fine.
+
+Both doctors open their apps at the same time:
+
+```sql
+-- A (Alice's app)                    -- B (Bob's app)
+BEGIN;                                BEGIN;
+SELECT count(*) FROM oncall           SELECT count(*) FROM oncall
+WHERE on_call;                        WHERE on_call;
+   → 2                                    → 2
+
+UPDATE oncall SET on_call = false     UPDATE oncall SET on_call = false
+WHERE name = 'alice';                 WHERE name = 'bob';
+```
+
+Each transaction reasons: "there are two on-call doctors, so it is safe for me
+to go off duty." Each writes to a **different row** — Alice updates her row,
+Bob updates his. The rows never overlap, so Postgres' first-committer-wins
+check has nothing to detect. Both commit cleanly.
+
+Final state:
+
+| name  | on\_call |
+|-------|----------|
+| alice | false    |
+| bob   | false    |
+
+Zero doctors on call. The invariant is gone, and no single transaction did
+anything wrong.
+
+This is **write skew**: two transactions read an overlapping set of rows, each
+writes a disjoint subset, each is individually correct by what it read, and
+together they violate an invariant spanning both writes.
+
+## Verified: RR succeeds, SERIALIZABLE fails
+
+We reproduced this on PostgreSQL 18.4 with both sessions at
+<IsoBadge level="REPEATABLE READ" /> (which in Postgres *is* snapshot
+isolation):
+
+```
+[A] SELECT count(*) FROM oncall WHERE on_call   → 2
+[B] SELECT count(*) FROM oncall WHERE on_call   → 2
+[A] UPDATE oncall SET on_call=false WHERE name='alice'  -- UPDATE 1
+[B] UPDATE oncall SET on_call=false WHERE name='bob'    -- UPDATE 1
+[A] COMMIT  -- COMMIT
+[B] COMMIT  -- COMMIT
+
+--- final state ---
+name  | on_call
+------+--------
+alice | False
+bob   | False
+```
+
+<Verdict kind="bad">REPEATABLE READ: both commit, no doctor on call</Verdict>
+
+Now the identical script with `SET TRANSACTION ISOLATION LEVEL SERIALIZABLE`:
+
+```
+[A] COMMIT  -- COMMIT
+[B] COMMIT  !! SerializationFailure: could not serialize access due to
+              read/write dependencies among transactions
+DETAIL: Reason code: Canceled on identification as a pivot,
+        during commit attempt.
+HINT:  The transaction might succeed if retried.
+
+--- final state ---
+name  | on_call
+------+--------
+alice | False
+bob   | True
+```
+
+<Verdict kind="good">SERIALIZABLE: one transaction aborted with 40001, invariant preserved</Verdict>
+
+Same statements, same interleaving — only the isolation level changed. That is
+the entire difference between "looks safe" and "is safe."
+
+## Why the visibility tree can't see it
+
+In [DB-008](#) we built up the visibility rules: a tuple is visible if its
+`xmin` committed before our snapshot and it isn't in our `xip` list. Conflicts
+under snapshot isolation are detected when a transaction tries to **update a
+tuple whose `xmax` was already set by a concurrent transaction** — i.e., a
+write-write conflict on the same physical row.
+
+Write skew contains no such event. Look at what each session actually touches:
+
+- Session A reads the *set* `{alice: true, bob: true}` and writes `alice`.
+- Session B reads the *same set* and writes `bob`.
+
+Neither session ever writes a row the other wrote. There is no tuple-level
+collision for MVCC to notice. The conflict is **read-write**, and in Postgres'
+MVCC design **reads leave no trace** — there is no lock, no `xmax`, no marker
+on anything saying "session B depends on the fact that bob was on call."
+
+The dangerous structure has a name: an **rw-antidependency cycle**. If T1 reads
+a value written... more precisely, draw edges from each transaction to the data
+the other changed:
+
+```mermaid
+flowchart LR
+    subgraph cycle ["rw-antidependency (dangerous structure D7)"]
+      T1["T1<br/>reads: alice ✓, bob ✓<br/>writes: alice ✗"] -->|"rw edge:<br/>T1 read what T2 overwrote"| T2["T2<br/>reads: alice ✓, bob ✓<br/>writes: bob ✗"]
+      T2 -->|"rw edge:<br/>T2 read what T1 overwrote"| T1
+    end
+    note["Two rw edges closing a cycle.<br/>No serial order can reproduce this."]
+```
+
+A serial execution would have to run either T1 then T2 (T2 would see alice off
+duty and refuse) or T2 then T1 (T1 would see bob off duty and refuse). Both
+concurrent-commit outcomes are unreachable serially — yet snapshot isolation
+allowed them, because nothing in its conflict detection looks at read sets.
+
+## Fixes
+
+**Option 1 — SERIALIZABLE / SSI.** Postgres implements Serializable Snapshot
+Isolation (SSI): it tracks these rw-antidependencies at runtime (via SIREAD
+locks on the ranges/pages you read) and aborts a transaction when a dangerous
+cycle forms — the 40001 above, reason code *"canceled on identification as a
+pivot."* You pay in aborts and retries; you gain actual serializability. Wrap
+the transaction in a retry loop, since the error explicitly tells you a retry
+may succeed.
+
+**Option 2 — materialise the conflict.** Force the read to become a write, so
+first-committer-wins kicks in. Lock a sentinel row that represents the
+invariant:
+
+```sql
+BEGIN;
+SELECT pg_advisory_xact_lock(hashtext('oncall-invariant'));
+-- or, table-based:
+SELECT * FROM invariants WHERE key = 'min_oncall' FOR UPDATE;
+
+SELECT count(*) FROM oncall WHERE on_call;  -- now ≥ 1 guaranteed?
+UPDATE oncall SET on_call = false WHERE name = 'alice';
+COMMIT;
+```
+
+Now both doctors serialize on the same lock row; the second one sees the first
+one's effect before deciding. Coarser, but predictable, and it works at
+REPEATABLE READ.
+
+<WatchFor
+  items={[
+    "Reads that feed decisions, not just output — count(*) checked by application logic is a dependency",
+    "Each transaction writing disjoint rows while validating a shared predicate",
+    'Invariants phrased as "at least one", "sum stays positive", "no overlapping bookings"',
+    "Tests passing at READ COMMITTED / REPEATABLE READ that still break prod invariants",
+  ]}
+/>
+
+## Takeaway
+
+Snapshot isolation guarantees each transaction sees a consistent *snapshot*.
+It does not guarantee the *outcome* is equivalent to some serial order —
+because the conflicts that matter are often between what one transaction
+**read** and what another **wrote**, and MVCC never notices reads. When an
+invariant spans multiple rows, either pay SSI's aborts or make the conflict
+physical with a lock.
+
+Next up: dual anomalies — what happens when several of these effects combine.
+
+<SeriesNav
+  prev={{ slug: 'database-isolation-visualised-mvcc-visibility-rules', title: 'DB-008: Visibility rules' }}
+  next={{ slug: 'database-isolation-visualised-dual-anomalies', title: 'DB-010: Dual anomalies' }}
+/>
