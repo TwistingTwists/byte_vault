@@ -21,7 +21,7 @@ import {
 
 import FullScreenMvccVisibilityRulesVisualizer from "../src/components/Database/FullScreenMvccVisibilityRulesVisualizer";
 
-[The last post](/blog/database-isolation-visualised-mvcc-tuple-versions) showed that an `UPDATE` does not update. It inserts a new version of the row and leaves the old one in place, stamped with the transaction ids that created and killed it. Which raises a question that six posts of anomalies have been quietly building toward:
+[The last post](/mvcc-tuple-versions) showed that an `UPDATE` does not update. It inserts a new version of the row and leaves the old one in place, stamped with the transaction ids that created and killed it. Which raises a question that six posts of anomalies have been quietly building toward:
 
 **When a query runs, which of those versions does it see?**
 
@@ -149,12 +149,12 @@ And here is the one line that explains the previous six posts:
 
 The bill for all of this arrives later, and it is paid in space. Old versions must stay in the heap until no live snapshot anywhere in the system could still need them. A long-running transaction pins its snapshot — and therefore every dead tuple newer than it — for as long as it stays open. VACUUM cannot clean what someone might still see.
 
-So the design trades lock contention for storage pressure: no reader ever waits, but the engine must keep history around, and something must eventually decide history is old enough to discard. That is the machinery behind the bloat-and-VACUUM chain sketched in [DB-007](/blog/database-isolation-visualised-mvcc-tuple-versions), and it is why an idle-in-transaction session is one of the first things to check on a bloating table.
+So the design trades lock contention for storage pressure: no reader ever waits, but the engine must keep history around, and something must eventually decide history is old enough to discard. That is the machinery behind the bloat-and-VACUUM chain sketched in [DB-007](/mvcc-tuple-versions), and it is why an idle-in-transaction session is one of the first things to check on a bloating table.
 
-One more corollary before we leave the happy path: everything in this post assumed the conflicts are *visible* to some snapshot. Write skew — where two transactions read overlapping sets and write disjoint ones, so neither ever sees the other's write — slips straight past this tree. The tree only arbitrates what a reader can see; it cannot flag a conflict that left no trace. That is [the next post](/blog/database-isolation-visualised-mvcc-dirty-writes).
+One more corollary before we leave the happy path: everything in this post assumed the conflicts are *visible* to some snapshot. Write skew — where two transactions read overlapping sets and write disjoint ones, so neither ever sees the other's write — slips straight past this tree. The tree only arbitrates what a reader can see; it cannot flag a conflict that left no trace. That is [the next post](/database-isolation-visualised-mvcc-dirty-writes).
 
 <SeriesNav
   current={8}
-  prev={{ title: "MVCC Tuple Versions", slug: "/blog/database-isolation-visualised-mvcc-tuple-versions" }}
-  next={{ title: "MVCC Dirty Writes", slug: "/blog/database-isolation-visualised-mvcc-dirty-writes" }}
+  prev={{ title: "MVCC Tuple Versions", slug: "/mvcc-tuple-versions" }}
+  next={{ title: "MVCC Dirty Writes", slug: "/database-isolation-visualised-mvcc-dirty-writes" }}
 />

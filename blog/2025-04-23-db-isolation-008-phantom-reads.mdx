@@ -4,7 +4,6 @@ title: "DB-006: Phantom Reads — the anomaly you cannot lock away"
 date: 2025-04-23T00:00:00+00:00
 authors: [abeeshake] 
 tags: [databases, transactions, locking, postgres, mvcc]
-draft: true
 ---
 
 import TOCInline from '@theme/TOCInline';
@@ -21,7 +20,7 @@ import {
   SeriesNav,
 } from "../src/components/Database/kit";
 
-import PhantomReadVisualizer from "../../src/components/Database/PhantomReadVisualiser";
+import PhantomReadVisualizer from "../src/components/Database/PhantomReadVisualiser";
 
 You run the same query twice inside one transaction:
 
@@ -39,7 +38,7 @@ That is a **phantom read**: re-running a query that returns a set of rows satisf
 
 ## Same shape as non-repeatable read. Different scope.
 
-[The previous post](/blog/database-isolation-visualised-non-repeatable-read) covered non-repeatable reads, and the two anomalies are easy to blur together because the schedule is almost identical:
+[The previous post](/database-isolation-visualised-non-repeatable-read) covered non-repeatable reads, and the two anomalies are easy to blur together because the schedule is almost identical:
 
 | | Shape | What changed |
 |---|---|---|
@@ -179,10 +178,10 @@ The visualiser below replays the same shape: T1 scans Engineering twice, T2 inse
 
 Notice again what the animation does *not* show: any conflict on an existing row. That is the fingerprint of a phantom. Non-repeatable read leaves a damaged row behind that you can point at; a phantom leaves only a question whose answer quietly moved. Which is also why snapshots — not locks — are the right tool against them: a snapshot pins the world, predicates included, without needing to enumerate things that don't exist yet.
 
-Where does that snapshot come from? To see the machinery — tuple versions, xmin/xmax, and the visibility rules every anomaly in this series reduces to — the series moves into Part II: [how a row becomes a chain of versions](/blog/mvcc-tuple-versions).
+Where does that snapshot come from? To see the machinery — tuple versions, xmin/xmax, and the visibility rules every anomaly in this series reduces to — the series moves into Part II: [how a row becomes a chain of versions](/mvcc-tuple-versions).
 
 <SeriesNav
   current={6}
-  prev={{ title: "Non-repeatable Read", slug: "/blog/database-isolation-visualised-non-repeatable-read" }}
-  next={{ title: "A Row Is Not a Row: Tuple Versions", slug: "/blog/mvcc-tuple-versions" }}
+  prev={{ title: "Non-repeatable Read", slug: "/database-isolation-visualised-non-repeatable-read" }}
+  next={{ title: "A Row Is Not a Row: Tuple Versions", slug: "/mvcc-tuple-versions" }}
 />

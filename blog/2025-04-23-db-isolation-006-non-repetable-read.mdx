@@ -4,7 +4,6 @@ title: "DB-005: Non-repeatable Read — how MVCC saves you"
 date: 2025-04-23T00:00:00+00:00
 authors: [abeeshake] 
 tags: [databases, transactions, mvcc, postgres]
-draft: true
 ---
 
 import TOCInline from '@theme/TOCInline';
@@ -20,6 +19,8 @@ import {
   WatchFor,
   SeriesNav,
 } from "../src/components/Database/kit";
+
+import NonRepetableRead from "../src/components/Database/NonRepetableRead";
 
 You are running a month-end reconciliation report. It opens a transaction, reads Alice's balance as **100**, does some arithmetic, reads her balance again a few statements later to cross-check — and gets **150**. Same transaction. Same row. Two different answers, both committed, neither one wrong in isolation.
 

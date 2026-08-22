@@ -1,4 +1,5 @@
 ---
+date: 2025-06-12T00:00:00+00:00
 slug: database-isolation-visualised-dual-anomalies
 title: "DB-010: When anomalies compound"
 tags: [databases, transactions, postgres]
@@ -10,7 +11,7 @@ import NoMvccCombinedAnomalyVisualizer from '../src/components/Database/NoMvccCo
 
 Anomalies don't arrive one at a time. In a real system under load you rarely get to debug a clean textbook dirty read — you get a dirty read that feeds a stale computation that produces a lost update, and by the time someone notices the invariant is broken, three transactions have already committed and gone home. This is the finale of the series: we chain two anomalies together in a single non-MVCC engine, watch one bad read poison a downstream write, and then cash in everything we've built — the full anomaly matrix, a decision flowchart for picking a level, and the honest cost table.
 
-<TOCInline toc="toc" minHeadingLevel={2} maxHeadingLevel={3} />
+<TOCInline toc={toc} minHeadingLevel={2} maxHeadingLevel={3} />
 
 {/* truncate */}
 
@@ -114,4 +115,9 @@ That's the series. Ten posts, one idea: concurrency anomalies are mechanical, pr
 
 PG gives you **3 real levels, not 4**. Default is the weakest useful one. Choose deliberately.
 
-<SeriesNav prevSlug="database-isolation-visualised-mvcc-dirty-writes" />
+<SeriesNav
+  prev={{
+    title: "DB-009: Snapshot isolation is not serializable",
+    slug: "/database-isolation-visualised-mvcc-dirty-writes",
+  }}
+/>

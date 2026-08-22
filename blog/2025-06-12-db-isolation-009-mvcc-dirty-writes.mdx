@@ -1,9 +1,9 @@
 ---
+date: 2025-06-12T00:00:00+00:00
 slug: database-isolation-visualised-mvcc-dirty-writes
 title: "DB-009: Snapshot isolation is not serializable"
-authors: [abhishek]
+authors: [abeeshake]
 tags: [databases, transactions, mvcc, postgres]
-draft: true
 ---
 
 import TOCInline from '@theme/TOCInline';
@@ -16,7 +16,7 @@ import MvccDirtyWritesVisualiser from '../src/components/Database/MvccDirtyWrite
 
 Here is the uncomfortable part of this series. Two transactions run at snapshot
 isolation. **Everything commits.** No dirty read, no lost update as defined in
-[Part I](/docs), no unrepeatable read — none of the anomalies we catalogued so
+[Part I](/), no unrepeatable read — none of the anomalies we catalogued so
 far occurred. Every session saw a perfectly consistent snapshot, every write was
 based on data that was valid when it was read.
 
@@ -104,7 +104,7 @@ alice | False
 bob   | False
 ```
 
-<Verdict kind="bad">REPEATABLE READ: both commit, no doctor on call</Verdict>
+<Verdict kind="allowed">REPEATABLE READ: both commit, no doctor on call</Verdict>
 
 Now the identical script with `SET TRANSACTION ISOLATION LEVEL SERIALIZABLE`:
 
@@ -123,7 +123,7 @@ alice | False
 bob   | True
 ```
 
-<Verdict kind="good">SERIALIZABLE: one transaction aborted with 40001, invariant preserved</Verdict>
+<Verdict kind="prevented">SERIALIZABLE: one transaction aborted with 40001, invariant preserved</Verdict>
 
 Same statements, same interleaving — only the isolation level changed. That is
 the entire difference between "looks safe" and "is safe."
