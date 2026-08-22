@@ -1,17 +1,160 @@
 ---
 slug: "database-isolation-visualised-mvcc-visibility-rules"
-title: "DB-007: MVCC Visibility Rules"
+title: "DB-008: Snapshot Visibility Rules"
 date: 2025-05-23T00:01:00+00:00
-authors: [abeeshake] 
-tags: [ databases, transactions]
-draft: true
+authors: [abeeshake]
+tags: [databases, transactions, mvcc, postgres]
 ---
-
 
 import TOCInline from '@theme/TOCInline';
 
 <TOCInline toc={toc} />
 
+import {
+  AnomalyMatrix,
+  IsoBadge,
+  Verdict,
+  WatchFor,
+  SeriesNav,
+  Snapshot,
+} from "../src/components/Database/kit";
+
 import FullScreenMvccVisibilityRulesVisualizer from "../src/components/Database/FullScreenMvccVisibilityRulesVisualizer";
 
+[The last post](/blog/database-isolation-visualised-mvcc-tuple-versions) showed that an `UPDATE` does not update. It inserts a new version of the row and leaves the old one in place, stamped with the transaction ids that created and killed it. Which raises a question that six posts of anomalies have been quietly building toward:
+
+**When a query runs, which of those versions does it see?**
+
+Not "which version is in the row" — there is no such thing; they are all in the heap at once. Not "which version is committed" either — several can be. The question is *which version do you see*, where *you* means this statement, at this moment, inside this transaction. The entire answer fits on an index card called a **snapshot**, and every anomaly we have animated so far — dirty reads, non-repeatable reads, phantoms — falls out of how often PostgreSQL replaces that card.
+
+{/* truncate */}
+
+## The snapshot: (xmin, xmax, xip[])
+
+A snapshot is three numbers:
+
+<Snapshot xmin={935} xmax={937} xip={[935]} label="C's snapshot" taken="taken at its first statement" />
+
+- **xmin** — the lowest transaction id still in progress when the snapshot was taken. Everything below it has finished, one way or the other. Settled.
+- **xmax** — the first transaction id *not yet assigned*. Everything at or above it did not exist yet. Invisible by definition.
+- **xip** — the list of ids between xmin and xmax that were **still running**. This is the part people forget, and it is the part that does the real work.
+
+The intuition most people carry is "committed = visible." That is wrong in both directions. A transaction with id ≥ xmax may have committed already — doesn't matter, your snapshot predates it. A transaction sitting in xip is invisible even though it falls comfortably inside the numeric range — because at snapshot time it had not finished.
+
+You can watch all three being handed to you directly. PostgreSQL 18.4, three sessions:
+
+```sql
+-- Session A
+BEGIN;
+SELECT pg_current_xact_id();   -- 935
+
+-- Session B
+BEGIN;
+SELECT pg_current_xact_id();   -- 936
+
+-- Session A
+UPDATE accounts SET balance=999 WHERE id=1;   -- UPDATE 1
+
+-- Session B
+COMMIT;
+
+-- Session C, fresh transaction
+BEGIN;
+SELECT pg_current_snapshot();  -- 935:937:935
+```
+
+Read `935:937:935` as xmin:xmax:xip. Transaction 935 (A) was mid-flight when C took its picture, so it lands in the xip list. Transaction 936 (B) committed before C began, but its id still sits below xmax — B is settled history as far as C is concerned. And note what C sees when it reads the row:
+
+```sql
+SELECT balance FROM accounts WHERE id=1;
+ balance
+---------
+     100
+(1 row)
+```
+
+**100**, not 999. A's update exists on the page, fully written — but 935 is in C's xip list, so the new version fails the visibility test and C walks down the version chain to the last one that passes. That is the whole trick. No locks were taken to produce that read. The reader simply declined to look.
+
+## D4: the decision tree
+
+Given a candidate tuple with creating transaction `cmin` (its xmin) and killing transaction `cmax` (its xmax), the reader asks exactly four questions. This flowchart is the highest-leverage diagram in this series — everything else in it is a corollary of this tree.
+
+```mermaid
+flowchart TD
+    A["Candidate tuple<br/>xmin = creator, xmax = killer"] --> B{"Is xmin<br/>committed?"}
+    B -- "no (aborted or in-flight,<br/>and not my own xid)" --> NV["NOT VISIBLE"]
+    B -- yes --> C{"xmin in MY<br/>snapshot's xip?"}
+    C -- yes --> NV
+    C -- no --> D{"xmax set?<br/>(was it deleted / superseded?)"}
+    D -- no --> V["VISIBLE"]
+    D -- yes --> E{"Is xmax<br/>committed?"}
+    E -- "no (in-flight<br/>or aborted)" --> V
+    E -- yes --> F{"xmax in MY<br/>snapshot's xip?"}
+    F -- yes --> V
+    F -- no --> G{"xmax >= my<br/>snapshot's xmax?"}
+    G -- yes --> V
+    G -- no --> NV
+```
+
+Two details worth pausing on:
+
+1. **"Committed" is checked against the snapshot's xip, not against the world.** A transaction can commit a microsecond after your snapshot was taken; the tree still treats it as in-flight for the rest of your snapshot's life. Visibility is not a fact about the database — it is a fact about *your* view of the database.
+2. **Your own writes are always visible to you.** Every branch above has an escape hatch: if the tuple's xmin is your own xid, you see it regardless of commit status. That is how T1 read back its own uncommitted 110 in earlier posts without violating anything.
+
+Run any read through this tree and you get an answer with no locks and no waiting. Readers never block writers, writers never block readers — not because PostgreSQL is polite about it, but because the two sides do not touch the same data structure at all. Writers add versions; readers filter them.
+
+## See it run
+
+Play the scenario below. T3 begins while T1 and T2 are both in flight; its snapshot freezes at that instant, and nothing T1 or T2 does afterwards — including committing — can change what T3 sees.
+
+<WatchFor
+  items={[
+    "T3's snapshot is taken at t=40, before T1 and T2 have committed.",
+    "T1 commits. T2 commits. Watch T3's snapshot panel: it does not move.",
+    "T3 re-reads and still gets the pre-T1/T2 values — its xip list keeps both writes invisible.",
+    "Only when T3 ends and takes a fresh snapshot does the new state appear.",
+  ]}
+/>
+
 <FullScreenMvccVisibilityRulesVisualizer />
+
+## The payoff: three anomalies, one flowchart
+
+Here is why this post is the keystone. We spent six posts animating anomalies as if they were six different failures. Run each one back through the decision tree and they collapse into one question: **how long do I keep my snapshot?**
+
+### Dirty read (001) → dead on arrival
+
+A dirty read needs you to see a version whose creating transaction later aborts. Look at the first node of the tree: *is xmin committed?* An uncommitted or aborted creator fails immediately. There is no path through the flowchart that returns a dirty value. PostgreSQL does not prevent dirty reads — dirty reads are not reachable under these rules, at any isolation level, ever.
+
+### Non-repeatable read (005) → a property of per-statement snapshots
+
+T1 reads a value. T2 updates and commits. T1 reads again and gets a different answer. In tree terms: the second read used a **new snapshot** — one where T2's xmin is below the new xmin, settled, committed, not in xip. The tree correctly reports the new version visible. The anomaly is not a bug in the rules; it is the definition of throwing away your old snapshot between statements.
+
+At <IsoBadge level="READ COMMITTED" />, that is exactly what happens — a fresh snapshot **per statement**. At <IsoBadge level="REPEATABLE READ" /> the snapshot is taken once, **per transaction**, and reused until the transaction ends. Same flowchart, different replacement policy. Nothing else changes.
+
+### Phantom read (006) → the same story, over a set
+
+A phantom is just a non-repeatable read wearing a set-valued costume: the first query's snapshot admitted one set of rows, the re-run's newer snapshot admits more. Per-statement snapshots make new rows appear; per-transaction snapshots freeze membership at first sight. (Why REPEATABLE READ nonetheless blocks phantoms in PostgreSQL — via predicate locks on ranges rather than rows — is a detail for another day; the snapshot is doing the heavy lifting either way.)
+
+And here is the one line that explains the previous six posts:
+
+> **READ COMMITTED gives every statement its own snapshot; REPEATABLE READ gives every transaction one.** Every difference between those two levels — every cell in the table below — is a consequence of that sentence.
+
+<AnomalyMatrix
+  highlight={{ level: "Read committed" }}
+  caption="PostgreSQL 18 manual, Table 13.1. Read the allowed-column entries as 'snapshot replaced between statements'."
+/>
+
+## What the snapshot costs
+
+The bill for all of this arrives later, and it is paid in space. Old versions must stay in the heap until no live snapshot anywhere in the system could still need them. A long-running transaction pins its snapshot — and therefore every dead tuple newer than it — for as long as it stays open. VACUUM cannot clean what someone might still see.
+
+So the design trades lock contention for storage pressure: no reader ever waits, but the engine must keep history around, and something must eventually decide history is old enough to discard. That is the machinery behind the bloat-and-VACUUM chain sketched in [DB-007](/blog/database-isolation-visualised-mvcc-tuple-versions), and it is why an idle-in-transaction session is one of the first things to check on a bloating table.
+
+One more corollary before we leave the happy path: everything in this post assumed the conflicts are *visible* to some snapshot. Write skew — where two transactions read overlapping sets and write disjoint ones, so neither ever sees the other's write — slips straight past this tree. The tree only arbitrates what a reader can see; it cannot flag a conflict that left no trace. That is [the next post](/blog/database-isolation-visualised-mvcc-dirty-writes).
+
+<SeriesNav
+  current={8}
+  prev={{ title: "MVCC Tuple Versions", slug: "/blog/database-isolation-visualised-mvcc-tuple-versions" }}
+  next={{ title: "MVCC Dirty Writes", slug: "/blog/database-isolation-visualised-mvcc-dirty-writes" }}
+/>
