@@ -1,0 +1,43 @@
+========================================================================
+  /Users/abhishek/Downloads/experiments/byte_vault/scratchpad/lab/deadlock.scn
+  PostgreSQL 18.4   sessions: T1, T2
+========================================================================
+
+  [T1] BEGIN
+        -- BEGIN
+
+  [T2] BEGIN
+        -- BEGIN
+
+  [T1] UPDATE accounts SET balance=balance-10 WHERE id=1
+        -- UPDATE 1
+
+  [T2] UPDATE accounts SET balance=balance-10 WHERE id=2
+        -- UPDATE 1
+
+  [T1] UPDATE accounts SET balance=balance+10 WHERE id=2
+        >> BLOCKED  wait=Lock/transactionid  blocked_by_pid=[456]
+
+  [T2] UPDATE accounts SET balance=balance+10 WHERE id=1
+        >> still running...
+        >> [T1] unblocked: UPDATE accounts SET balance=balance+10 WHERE id=2
+        -- UPDATE 1
+
+  [T1] COMMIT
+        -- COMMIT
+        >> [T2] unblocked: UPDATE accounts SET balance=balance+10 WHERE id=1
+        !! DeadlockDetected: deadlock detected
+DETAIL:  Process 456 waits for ShareLock on transaction 940; blocked by process 455.
+Process 455 waits for ShareLock on transaction 941; blocked by process 456.
+HINT:  See server log for query details.
+CONTEXT:  while updating tuple (0,1) in relation "accounts"
+
+  [T2] COMMIT
+        -- ROLLBACK
+
+  --- final state ---
+  id | holder | balance
+  ---+--------+--------
+  1  | alice  | 90     
+  2  | bob    | 110    
+  (2 rows)

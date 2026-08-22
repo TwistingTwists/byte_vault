@@ -1,93 +1,241 @@
 ---
 slug: "database-isolation-visualised-dirty-writes"
-title: "DB-002: Database Isolation (dirty writes)"
+title: "DB-002: Dirty Writes, part 1 — the anomaly"
 date: 2025-04-22T00:00:00+00:00
 authors: [abeeshake] 
-tags: [ databases, transactions]
+tags: [databases, transactions, locking, postgres]
 draft: true
 ---
-
 
 import TOCInline from '@theme/TOCInline';
 
 <TOCInline toc={toc} />
 
 import DirtyWritesTimeline from "../src/components/Database/DirtyWritesTimeline";
+import {
+  AnomalyMatrix,
+  Schedule,
+  SqlSessions,
+  IsoBadge,
+  Verdict,
+  WatchFor,
+  SeriesNav,
+} from "../src/components/Database/kit";
 
-## Understanding Dirty Writes: A Database Isolation Problem
+Alice has $1000. Two withdrawals hit her account in the same instant: $200 at an ATM, $300 from a card terminal. Both read the balance as $1000. Both compute a new balance. Both write it back.
 
-### What is a Dirty Write?
+She should end at $500. Instead she ends at $700 — the bank has just given away $200 it will never see again. And the more interesting part is that nobody read bad data. Both transactions read the correct, committed value of $1000. The damage was done entirely by the two *writes*.
 
-A **dirty write** occurs when multiple transactions try to update the same data concurrently without proper isolation,
-potentially causing one transaction to overwrite changes made by another uncommitted transaction.
-
-This can lead to inconsistent or incorrect results in applications, especially in systems where multiple users or processes are accessing and modifying the data concurrently.
+That's a **dirty write**: one transaction overwriting another transaction's uncommitted write.
 
 {/* truncate */}
----
 
-### Example Scenario
+## Dirty read is W→R. Dirty write is W→W.
 
-Let's walk through a concrete example to see how a dirty write can happen.
+[The previous post](/database-isolation-visualised-dirty-reads) was about dirty reads. The two anomalies are named similarly and are constantly confused, so it is worth being blunt about the difference, because it is the whole spine of this post:
 
-#### Initial Database State
+| | Shape | What goes wrong |
+|---|---|---|
+| **Dirty read** | W1(x) → R2(x) | T2 *reads* a value T1 has written but not committed. If T1 aborts, T2 acted on data that never existed. |
+| **Dirty write** | W1(x) → W2(x) | T2 *overwrites* a value T1 has written but not committed. Nobody read anything dirty. Two uncommitted writes are now layered on the same row. |
 
-Suppose we have a simple database table:
+A dirty read is a reader problem. A dirty write is a writer problem. There is no `SELECT` anywhere in its definition — the anomaly exists even if both transactions are blind writes that never look at the row at all.
 
-| key  | value    |
-| ---- | -------- |
-| name | abhishek |
-| age  | 42       |
+Everything that makes dirty writes nasty follows from that W→W shape. Two transactions have both staked a claim on the same row, neither has committed, and the database now has no coherent answer to a very simple question: if one of them rolls back, what value should the row go back to? Hold that thought — it is the subject of [part 2](/database-isolation-visualised-dirty-writes2).
 
-Two transactions, **T1** and **T2**, will interact with the `name` row.
+## The schedule
 
----
+Here is the interleaving, stripped to its bones.
 
-### Step-by-Step: Dirty Write in Action
+<Schedule
+  sessions={["T1", "T2"]}
+  title="Dirty write: W1(x) then W2(x)"
+  steps={[
+    { tx: "T1", op: "BEGIN" },
+    { tx: "T1", op: "R(balance) → 1000", note: "committed value" },
+    { tx: "T1", op: "W(balance = 800)", note: "1000 − 200, uncommitted" },
+    { tx: "T2", op: "BEGIN" },
+    { tx: "T2", op: "R(balance) → 1000", note: "still sees the committed value" },
+    { tx: "T2", op: "W(balance = 700)", note: "1000 − 300, overwrites T1's uncommitted 800", highlight: true },
+  ]}
+  caption="T2's write lands on top of a write that has not committed. That is the anomaly — no dirty read is involved."
+/>
 
-#### 1. T1 Reads the Original Value
+Note step 5. T2 reads **1000**, not 800. T2 does not see T1's uncommitted write, so there is no dirty read here. This schedule is a clean W→W.
 
-- **T1** starts and reads the value of `name`.
-- It sees:  
-  `name = 'abhishek'` (the committed value).
+## What a database without row locks would do
 
-#### 2. T2 Updates the Value (But Doesn't Commit)
+The animation below walks that schedule step by step and ends on the caption **"Dirty Write Occurred!"**.
 
-- **T2** starts and updates `name` to `'john'`.
-- This change is **not yet committed** to the database.
-- Other transactions should ideally not see this uncommitted value.
+Read that caption literally, because it matters: the animation depicts a **hypothetical storage engine with no row-level locking** — an engine where a writer simply overwrites whatever is in the slot. It is not PostgreSQL. PostgreSQL cannot reach that final frame, and the SQL transcript in the next section is the proof.
 
-#### 3. T1 Reads Again (Dirty Write!)
+The animation is still worth watching, because you need to see the failure mode clearly before you can appreciate what PostgreSQL spends to avoid it.
 
-- **T1** reads the value of `name` again.
-- **Because the database isolation level is low (e.g., READ UNCOMMITTED), T1 sees `name = 'john'`**, even though T2 hasn't committed.
-- This is a **dirty write**: T1 is reading data that might be rolled back.
-
-#### 4. T2 Commits
-
-- **T2** now commits its change.
-- `name = 'john'` is now the official, permanent value.
-
-#### 5. T1 Commits
-
-- **T1** commits, possibly basing its logic on the dirty value it read earlier.
-
----
-
-## Why is This a Problem?
-
-If **T2** had rolled back instead of committing, **T1** would have read a value that never officially existed in the database. This can cause application bugs, data corruption, or security issues.
-
----
-
-## Visualizing the Dirty Write
-
-The animation below demonstrates this scenario step-by-step. You can see how the database and transactions interact, and exactly when the dirty write occurs.
+<WatchFor
+  items={[
+    "At step 4, T1 has written 800 but has not committed. The row is now claimed by an in-flight transaction.",
+    "At step 6, T2 reads 1000 — the committed value. T2 never sees T1's 800. No dirty read occurs.",
+    "At step 8, T2 writes 700 straight over T1's uncommitted 800. Nothing stops it. That is the dirty write.",
+    "T1's write is now unrecoverable: its 800 is gone from the row while T1 is still running.",
+  ]}
+/>
 
 <DirtyWritesTimeline />
----
 
-## Conclusion
+## What PostgreSQL actually does
 
-Dirty writes are a classic example of why database isolation levels matter. By default, most production databases avoid dirty writes by using stricter isolation (like READ COMMITTED or higher). However, understanding this scenario helps you appreciate the trade-offs between performance and consistency in concurrent systems.
- 
+Same scenario, run against PostgreSQL 18.4 at the default <IsoBadge level="READ COMMITTED" /> level. This is captured output, not a sketch.
+
+<SqlSessions
+  isolation="READ COMMITTED"
+  sessions={[{ name: "T1" }, { name: "T2" }]}
+  steps={[
+    { tx: "T1", sql: "BEGIN;", output: "BEGIN" },
+    {
+      tx: "T1",
+      sql: "SELECT balance FROM accounts WHERE id=1;",
+      output: "balance\n-------\n1000\n(1 row)",
+    },
+    {
+      tx: "T1",
+      sql: "UPDATE accounts SET balance = 800 WHERE id=1;",
+      output: "UPDATE 1",
+      note: "Returns immediately. T1 now holds a row-level lock on id=1, and will hold it until it ends.",
+    },
+    { tx: "T2", sql: "BEGIN;", output: "BEGIN" },
+    {
+      tx: "T2",
+      sql: "SELECT balance FROM accounts WHERE id=1;",
+      output: "balance\n-------\n1000\n(1 row)",
+      note: "1000, not 800. T2 cannot see T1's uncommitted write — no dirty read.",
+    },
+    {
+      tx: "T2",
+      sql: "UPDATE accounts SET balance = 700 WHERE id=1;",
+      blocked: true,
+      note: "Observed from a third connection: wait_event_type=Lock, wait_event=transactionid, blocked by T1's backend pid. The statement does not return.",
+    },
+    {
+      tx: "T1",
+      sql: "COMMIT;",
+      output: "COMMIT",
+      note: "The instant T1 commits, T2's UPDATE wakes up and completes: UPDATE 1.",
+    },
+    { tx: "T2", sql: "COMMIT;", output: "COMMIT" },
+  ]}
+  caption="Final state: id=1 | alice | 700. The two updates were serialised by the lock, not interleaved."
+/>
+
+<Verdict kind="prevented">
+  T2's `UPDATE` never overwrote an uncommitted value. It **waited** — parked on `Lock/transactionid` — until T1 resolved, and only then applied itself to the row T1 had left behind. The W→W interleaving that the animation shows is not reachable.
+</Verdict>
+
+### The bank still loses the $200
+
+Look at the final balance: 700. Alice withdrew $500 and her account fell by $300. The bank is still out $200.
+
+So did the lock help? Yes — but it fixed a different bug than the one that is bleeding money. Two failures were stacked on top of each other in the opening story, and they are worth pulling apart:
+
+- The **dirty write** — two uncommitted writes layered on one row — is gone. It was never reachable.
+- The **lost update** — T1's arithmetic, computed from a value that was stale by the time it was written, silently discarded — is still there, in full.
+
+The difference is where the fault lies. A dirty write is a violation the storage engine can detect on its own: it can see two transactions reaching for the same row and refuse. A lost update is invisible to the engine, because by the time T2's `UPDATE` runs, every statement involved is individually legal. T2 read a committed value, waited its turn, and wrote a committed value. Nothing in that sequence is a rule violation. The wrongness lives in the application's assumption that the 1000 it read was still true when it wrote.
+
+That is why locking cannot save you here and why lost updates need their own post, their own detection story, and their own fixes. The lock serialised the two writers; it did not tell either of them that their input had gone stale.
+
+### Seeing the block yourself
+
+The `BLOCKED` marker above is not psql output — psql shows you nothing at all, which is exactly the problem. A blocked statement looks identical to a slow one. It was captured out-of-band, from a third connection, with a query along these lines:
+
+```sql
+SELECT pid, wait_event_type, wait_event, pg_blocking_pids(pid), query
+FROM pg_stat_activity
+WHERE wait_event_type = 'Lock';
+```
+
+`wait_event_type = 'Lock'` with `wait_event = 'transactionid'` is the fingerprint of this exact situation: a writer parked behind another transaction's row lock, waiting for it to end. `pg_blocking_pids()` names the culprit. Worth committing to memory — it is the first thing to run when writes to one hot row mysteriously stop returning.
+
+## Why it blocks: the row lock
+
+The mechanism is one sentence from the manual, section 13.3.2:
+
+> Note that a transaction can hold conflicting locks on the same row, even in different subtransactions; but other than that, **two transactions can never hold conflicting locks on the same row**. Row-level locks do not affect data querying; they block only writers and lockers to the same row. Row-level locks are **released at transaction end** or during savepoint rollback.
+
+Three properties, and dirty writes fall out of them:
+
+1. **Every writer takes a row lock.** An `UPDATE` that does not touch a key column acquires `FOR NO KEY UPDATE`; a `DELETE`, or an `UPDATE` that changes a column under a unique index usable in a foreign key, acquires the stronger `FOR UPDATE`. There is no way to write a row without locking it.
+2. **The lock is held until the transaction ends.** Not until the statement ends. From the moment T1's `UPDATE` returns to the moment T1 commits or rolls back, that row is claimed.
+3. **Conflicting locks cannot coexist.** So T2 does not get to proceed. It waits.
+
+Section 13.2.1 spells out exactly what "waits" means for <IsoBadge level="READ COMMITTED" />:
+
+> such a target row might have already been updated (or deleted or locked) by another concurrent transaction by the time it is found. In this case, the would-be updater will wait for the first updating transaction to commit or roll back (if it is still in progress). If the first updater rolls back, then its effects are negated and the second updater can proceed with updating the originally found row. If the first updater commits, the second updater will ignore the row if the first updater deleted it, otherwise it will attempt to apply its operation to the updated version of the row.
+
+That last clause is the important one. T2 does not resume writing over T1's uncommitted tuple; it re-targets **the updated version of the row** and re-evaluates its `WHERE` clause against it. T2's write is applied to a committed state, which is the definition of not being a dirty write.
+
+At <IsoBadge level="REPEATABLE READ" /> and <IsoBadge level="SERIALIZABLE" /> the waiting is identical but the resolution is stricter (13.2.2): if the first updater commits, the second transaction does not re-target — it is aborted with
+
+```
+ERROR:  could not serialize access due to concurrent update
+```
+
+So the wait is universal; only what happens *after* the wait changes with the isolation level. Either way, no transaction ever writes over an uncommitted value.
+
+## Why "dirty write" is not in the isolation table
+
+<AnomalyMatrix
+  highlight={{ level: "Read uncommitted" }}
+  caption="PostgreSQL 18 manual, Table 13.1. Four phenomena. 'Dirty write' is not one of them."
+/>
+
+Look for a dirty-write column. There isn't one — and its absence is the point, not an oversight.
+
+The four phenomena in that table are the ones whose permissibility *varies* by isolation level; that is what the table is for. Dirty writes vary by nothing. They are forbidden everywhere, at every level, including <IsoBadge level="READ UNCOMMITTED" />. A phenomenon that is prohibited in every row is not a useful column.
+
+<IsoBadge level="READ UNCOMMITTED" /> is worth dwelling on, because it is where intuition breaks. You can ask PostgreSQL for it, and it will accept the request — but internally only three levels exist, and Read Uncommitted behaves as Read Committed (13.2). Even setting that aside, the row lock is not part of the snapshot machinery at all. It lives one layer down, in the storage engine. Turning isolation down as far as the SQL grammar allows does not remove it. There is no knob, no `SET`, no level that lets two transactions write the same uncommitted row.
+
+That is a stronger guarantee than the standard's isolation levels describe. It costs you nothing to switch on, because you cannot switch it off.
+
+## The bill: deadlocks
+
+Free is the wrong word. The row lock has a price, and it is not paid in configuration — it is paid the moment two transactions lock the same rows in different orders.
+
+Run this against the same PostgreSQL 18.4 instance. Two accounts, a transfer in each direction:
+
+- T1: `UPDATE accounts SET balance=balance-10 WHERE id=1`, then `... WHERE id=2`
+- T2: `UPDATE accounts SET balance=balance-10 WHERE id=2`, then `... WHERE id=1`
+
+Each first statement succeeds and takes a lock. Each second statement wants the lock the other one is holding. Captured output:
+
+```
+[T1] UPDATE accounts SET balance=balance+10 WHERE id=2
+      >> BLOCKED  wait=Lock/transactionid  blocked_by_pid=[455]
+
+[T2] UPDATE accounts SET balance=balance+10 WHERE id=1
+      >> still running...
+
+[T1] COMMIT
+      -- COMMIT
+      >> [T2] unblocked:
+      !! DeadlockDetected: deadlock detected
+DETAIL:  Process 456 waits for ShareLock on transaction 940; blocked by process 455.
+Process 455 waits for ShareLock on transaction 941; blocked by process 456.
+HINT:  See server log for query details.
+CONTEXT:  while updating tuple (0,1) in relation "accounts"
+```
+
+Read the two `DETAIL` lines together and you have the cycle in full: 456 waits on 455, 455 waits on 456. PostgreSQL's deadlock detector finds the cycle and kills one transaction so the other can proceed — T2 rolls back here, and which one dies is not predictable (13.3.4). The manual is explicit that this can happen with no explicit locking at all, purely from row-level locks taken by ordinary `UPDATE` statements.
+
+This is the same lock. The mechanism that makes dirty writes unreachable is the mechanism that makes deadlocks reachable. You are not choosing between them; you get both or neither.
+
+The manual's advice is short and worth following: acquire locks on multiple objects in a **consistent order** across every application touching the database. Had both transactions above updated id=1 before id=2, there would have been no cycle to detect. Where a consistent order cannot be guaranteed in advance, the fallback is to catch the deadlock error and retry the transaction. And because a transaction waits *indefinitely* for a conflicting lock as long as no cycle is detected, holding a transaction open across anything slow — a network call, a user prompt — turns a routine row lock into an outage.
+
+None of this is exotic. It is the ordinary cost of the guarantee, and it is why the row lock is worth understanding rather than merely trusting.
+
+Which raises the obvious question: if the guarantee costs you deadlocks, is it worth keeping? The answer is yes, and deadlocks are not even the strongest argument for it. The real reason is what dirty writes do to `ROLLBACK` — they make it ill-defined. That is [part 2](/database-isolation-visualised-dirty-writes2).
+
+<SeriesNav
+  current={2}
+  prev={{ title: "Dirty Reads", slug: "/database-isolation-visualised-dirty-reads" }}
+  next={{ title: "Dirty Writes, part 2", slug: "/database-isolation-visualised-dirty-writes2" }}
+/>
