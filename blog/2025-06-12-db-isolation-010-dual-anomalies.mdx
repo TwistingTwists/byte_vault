@@ -1,16 +1,117 @@
 ---
-slug: "database-isolation-visualised-dual-anomalies"
-title: "DB-010: Dual Anomalies"
-date: 2025-06-12T00:00:00+00:00
-authors: [abeeshake]
-tags: [databases, transactions, mvcc]
-draft: true
+slug: database-isolation-visualised-dual-anomalies
+title: "DB-010: When anomalies compound"
+tags: [databases, transactions, postgres]
 ---
 
 import TOCInline from '@theme/TOCInline';
+import { AnomalyMatrix, IsoBadge, Verdict, WatchFor, SeriesNav } from '../src/components/Database/kit';
+import NoMvccCombinedAnomalyVisualizer from '../src/components/Database/NoMvccCombinedAnomalyVisualizer';
 
-<TOCInline toc={toc} />
+Anomalies don't arrive one at a time. In a real system under load you rarely get to debug a clean textbook dirty read — you get a dirty read that feeds a stale computation that produces a lost update, and by the time someone notices the invariant is broken, three transactions have already committed and gone home. This is the finale of the series: we chain two anomalies together in a single non-MVCC engine, watch one bad read poison a downstream write, and then cash in everything we've built — the full anomaly matrix, a decision flowchart for picking a level, and the honest cost table.
 
-import FullScreenNoMvccCombinedAnomalyVisualizer from "../src/components/Database/FullScreenNoMvccCombinedAnomalyVisualizer";
+<TOCInline toc="toc" minHeadingLevel={2} maxHeadingLevel={3} />
 
-<FullScreenNoMvccCombinedAnomalyVisualizer />
+{/* truncate */}
+
+## The setup: three transactions, no MVCC
+
+Everything below happens on an engine with **no multi-version concurrency control** — readers read whatever the last writer left in the tuple, committed or not. That's the worst-case world, but it's also the clearest one for seeing how anomalies compound. We have:
+
+- **T1** — a transfer: moves 100 from A to B.
+- **T2** — an auditor: reads A's balance and applies a bonus adjustment based on it.
+- **T3** — another transfer touching B.
+
+The visualizer runs them step by step. Press play and watch T1 write an uncommitted value, T2 read it, and the poison spread from there.
+
+<NoMvccCombinedAnomalyVisualizer />
+
+## Step 1: the dirty read plants the seed
+
+T1 debits account A by 100 but hasn't committed yet. In this non-MVCC engine, T2 comes along and **reads A's uncommitted balance**. That's anomaly #1: a dirty read.
+
+Why does it matter? Because T2 doesn't just look at the value — it *computes on top of it*. T2 sees a balance that may never have existed. If T1 aborts, T2's entire view of account A was fiction. Any decision T2 makes now is built on sand. Note what did *not* happen: nobody wrote anything illegal yet. One read, and the transaction graph is already contaminated.
+
+## Step 2: the poisoned write commits
+
+Now T2 acts on its fiction: it adjusts B (or writes its derived result) and — critically — **commits**. Its commit makes the fiction durable.
+
+Meanwhile T3 has been updating B concurrently. T2's write was computed from state that ignored or overwrote T3's update, so when both commit, **one of T3's changes silently vanishes**. That's anomaly #2: a lost update.
+
+And here is the compounding, which is the whole point of this post: the lost update isn't an independent accident. It happened because T2's write was computed from a dirty read. One bad read poisoned a downstream write. Fixing "the lost update" without fixing the isolation level would be treating the symptom — the same schedule will produce a different loss next week.
+
+## What would have stopped it
+
+Run the same schedule mentally against each level:
+
+- **READ COMMITTED** kills the dirty read (T2 would wait or read the last *committed* version), so the poison never enters T2. But T3 vs T2's read-modify-write cycle can still lose an update — RC does not prevent lost updates on its own.
+- **REPEATABLE READ** gives T2 a stable snapshot; combined with Postgres's row-locking on write, concurrent conflicting writes abort one side instead of losing data — but only if you handle the error.
+- **SERIALIZABLE** rejects the whole dangerous pattern up front with a `40001` serialization failure.
+
+Which brings us to the payoff.
+
+## The series payoff: the full matrix
+
+You've now read every cell of this table as its own post. No highlight this time — scan it and check yourself. Every verdict should feel familiar.
+
+<AnomalyMatrix />
+
+If any cell surprises you, that cell links back to the post that covers it. That's the point of a series like this: isolation levels aren't trivia to memorise, they're a set of failure modes you learn to *see* in your own schedules.
+
+## Which isolation level do I need?
+
+```mermaid
+flowchart TD
+    A[Start: pick an isolation level] --> B{Do concurrent txns
+    read-then-write the SAME rows,
+    where the write depends on the read?}
+    B -- No --> C[READ COMMITTED is fine]
+    C --> Z[Done]
+    B -- Yes --> D{Can you make the conflict physical?
+    e.g. SELECT FOR UPDATE on a lock row}
+    D -- Yes --> E[READ COMMITTED + explicit locking]
+    E --> Z
+    D -- No --> F{Do you need repeatable reads
+    within a statement batch?}
+    F -- Yes --> G[REPEATABLE READ + retry loop]
+    G --> H{Still seeing write skew or
+    phantom-driven invariant breaks?}
+    F -- No --> H
+    H -- Yes --> I[SERIALIZABLE + retry loop]
+    H -- No --> J[REPEATABLE READ + retry loop]
+    I --> Z
+    J --> Z
+```
+
+Two rules the flowchart encodes:
+
+1. **Don't pay for guarantees you don't need.** Most workloads are safe at READ COMMITTED if conflicts are made physical (a lock row, `SELECT FOR UPDATE`, unique constraints).
+2. **Escalate when the invariant lives across rows.** Write skew and phantom-driven breaks are invisible to row-level locking — they need snapshot semantics (RR) or full serializability (SSI).
+
+## The cost table
+
+Choosing a level isn't free. Here's what each one costs you:
+
+| Level | Blocking | Retries needed | Bloat / overhead | Throughput |
+| --- | --- | --- | --- | --- |
+| READ COMMITTED | Row locks only, short waits | Rarely (deadlocks aside) | Minimal | Highest |
+| REPEATABLE READ | Row locks + snapshot retention | **Yes — required** | Snapshot bloat under long txns | Medium |
+| SERIALIZABLE | SSI predicate tracking, more aborts | **Yes — aggressively** | Highest (SIREAD tracking) | Lowest under contention |
+
+The pattern is monotonic: every guarantee you add costs blocking, retries, and throughput somewhere else. There is no level that is simultaneously safest and fastest.
+
+<WatchFor>
+
+- **Retry loops are not optional above READ COMMITTED.** From REPEATABLE READ upward, Postgres *will* fail concurrent conflicting transactions with `40001` / `40P01`. If your application doesn't catch and retry, you've traded silent anomalies for hard outages. Wrap every transaction in a retry-with-jitter loop (see chapter 13.5 of the docs).
+- Keep RR/SERIALIZABLE transactions **short**. Long snapshots mean vacuum can't clean dead tuples — bloat compounds exactly where your most contended tables live.
+- Don't mix strategies blindly: `SELECT FOR UPDATE` inside a SERIALIZABLE transaction is usually a sign you picked the wrong tool.
+
+</WatchFor>
+
+## Closing
+
+That's the series. Ten posts, one idea: concurrency anomalies are mechanical, predictable failures — and Postgres hands you the dials to control exactly which ones you'll tolerate.
+
+PG gives you **3 real levels, not 4**. Default is the weakest useful one. Choose deliberately.
+
+<SeriesNav prevSlug="database-isolation-visualised-mvcc-dirty-writes" />
