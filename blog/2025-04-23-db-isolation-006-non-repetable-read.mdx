@@ -1,17 +1,183 @@
 ---
 slug: "database-isolation-visualised-non-repeatable-read"
-title: "DB-006: Non-repeatable Read"
-date: 2025-05-22T00:00:00+00:00
+title: "DB-005: Non-repeatable Read — how MVCC saves you"
+date: 2025-04-23T00:00:00+00:00
 authors: [abeeshake] 
-tags: [ databases, transactions]
+tags: [databases, transactions, mvcc, postgres]
 draft: true
 ---
-
 
 import TOCInline from '@theme/TOCInline';
 
 <TOCInline toc={toc} />
 
-import FullScreenNonRepetableReadVisualizer from "../src/components/Database/FullScreenNonRepetableReadVisualizer";
+import {
+  AnomalyMatrix,
+  Schedule,
+  SqlSessions,
+  IsoBadge,
+  Verdict,
+  WatchFor,
+  SeriesNav,
+} from "../src/components/Database/kit";
 
-<FullScreenNonRepetableReadVisualizer />
+You are running a month-end reconciliation report. It opens a transaction, reads Alice's balance as **100**, does some arithmetic, reads her balance again a few statements later to cross-check — and gets **150**. Same transaction. Same row. Two different answers, both committed, neither one wrong in isolation.
+
+Nothing was dirty here. The second value came from a transaction that *committed* before your second read. Every rule about reading uncommitted data was obeyed. And the report is still inconsistent with itself.
+
+That is a **non-repeatable read**: one transaction reading the same row twice and getting different values because another transaction committed a write in between.
+
+{/* truncate */}
+
+## The shape: R1(x), W2(x), commit2, R1(x)
+
+Every anomaly in this series has a shape you can write on an index card. This one:
+
+| | Shape | What goes wrong |
+|---|---|---|
+| **Dirty read** | W1(x) → R2(x) | T2 reads a value T1 never committed. If T1 aborts, T2 acted on data that never existed. |
+| **Non-repeatable read** | R1(x) → W2(x) → commit2 → R1(x) | T2's write **commits** between T1's two reads of the same row. Nothing dirty anywhere — and yet T1's own view of one row changed mid-transaction. |
+
+That contrast is the whole point of this post. [The dirty-read post](/database-isolation-visualised-dirty-reads) was about a reader seeing data that *might not be real*. A non-repeatable read involves no uncommitted data at all. The writer committed cleanly; the database dutifully showed the reader the new committed truth mid-transaction. The inconsistency lives entirely inside T1: it cannot rely on its own earlier reads staying true for the duration of its own work.
+
+## The schedule
+
+<Schedule
+  sessions={["T1", "T2"]}
+  title="Non-repeatable read: R1(x), then commit2 lands between T1's reads"
+  steps={[
+    { tx: "T1", op: "BEGIN" },
+    { tx: "T1", op: "R(balance) → 100" },
+    { tx: "T2", op: "BEGIN" },
+    { tx: "T2", op: "W(balance = 150)" },
+    { tx: "T2", op: "COMMIT", note: "committed — the data was never dirty", highlight: true },
+    { tx: "T1", op: "R(balance) → 150", note: "same row, same transaction, different answer" },
+    { tx: "T1", op: "COMMIT" },
+  ]}
+  caption="The commit at step 5 is what separates this from a dirty read: everything T1 sees is committed."
+/>
+
+## What PostgreSQL actually does at READ COMMITTED
+
+Same scenario, run against PostgreSQL 18.4 at the default <IsoBadge level="READ COMMITTED" /> level. Captured output, not a sketch.
+
+<SqlSessions
+  isolation="READ COMMITTED"
+  sessions={[{ name: "T1" }, { name: "T2" }]}
+  steps={[
+    { tx: "T1", sql: "BEGIN;", output: "BEGIN" },
+    {
+      tx: "T1",
+      sql: "SELECT balance FROM accounts WHERE id=1;",
+      output: "balance\n-------\n100\n(1 row)",
+      note: "First read. T1's per-statement snapshot includes only what has committed so far.",
+    },
+    { tx: "T2", sql: "UPDATE accounts SET balance = 150 WHERE id=1;", output: "UPDATE 1", note: "T2 writes and commits." },
+    { tx: "T2", sql: "COMMIT;", output: "COMMIT" },
+    {
+      tx: "T1",
+      sql: "SELECT balance FROM accounts WHERE id=1;",
+      output: "balance\n-------\n150\n(1 row)",
+      note: "Second read, same transaction: 150. The anomaly, live.",
+    },
+    { tx: "T1", sql: "COMMIT;", output: "COMMIT" },
+  ]}
+  caption="Final state: id=1 | alice | 150. T1 saw the row change underneath itself."
+/>
+
+<Verdict kind="allowed">
+At <IsoBadge level="READ COMMITTED" /> each statement takes a **fresh snapshot**, so T1's second `SELECT` sees T2's committed update. One row, one transaction, two answers. PostgreSQL will do this by design.
+</Verdict>
+
+Note what did *not* happen: nothing blocked, nothing errored, and no data was ever unclean. READ COMMITTED is simply defined to permit this — it guarantees only that you never read uncommitted data. Table 13.1 of the manual lists non-repeatable read as explicitly possible below <IsoBadge level="REPEATABLE READ" />.
+
+<AnomalyMatrix
+  highlight={{ level: "Read committed" }}
+  caption="PostgreSQL 18 manual, Table 13.1. At Read Committed the nonrepeatable read cell says Allowed."
+/>
+
+## REPEATABLE READ: watch the version NOT change
+
+Now the identical scenario at <IsoBadge level="REPEATABLE READ" />. Same statements, same timing, different outcome:
+
+<SqlSessions
+  isolation="REPEATABLE READ"
+  sessions={[{ name: "T1" }, { name: "T2" }]}
+  steps={[
+    { tx: "T1", sql: "BEGIN;", output: "BEGIN" },
+    {
+      tx: "T1",
+      sql: "SELECT balance FROM accounts WHERE id=1;",
+      output: "balance\n-------\n100\n(1 row)",
+      note: "First statement of the transaction. The snapshot is frozen HERE.",
+    },
+    { tx: "T2", sql: "UPDATE accounts SET balance = 150 WHERE id=1;", output: "UPDATE 1" },
+    { tx: "T2", sql: "COMMIT;", output: "COMMIT", note: "T2 commits cleanly." },
+    {
+      tx: "T1",
+      sql: "SELECT balance FROM accounts WHERE id=1;",
+      output: "balance\n-------\n100\n(1 row)",
+      note: "Still 100. T2 committed, but T1's snapshot predates that commit — the new tuple version is invisible to T1.",
+    },
+    { tx: "T1", sql: "COMMIT;", output: "COMMIT" },
+    {
+      tx: "T1",
+      sql: "SELECT balance FROM accounts WHERE id=1;",
+      output: "balance\n-------\n150\n(1 row)",
+      note: "After COMMIT, a new transaction sees 150. The old snapshot is gone.",
+    },
+  ]}
+  caption="Final state: id=1 | alice | 150. Inside the transaction, though, the answer never wavered from 100."
+/>
+
+<Verdict kind="prevented">
+T1's snapshot was taken at its first statement and held for the whole transaction. T2's committed 150 exists in the table, but it is not in T1's snapshot, so every repeat read returns the same 100.
+</Verdict>
+
+This is the framing to hold onto for the visualizer below. The interesting event is a *non-event*: T2 commits, the new version sits right there in the heap — and T1 reads straight past it, again and again. Watch the version NOT change.
+
+## Why: the snapshot is frozen at the first statement
+
+One sentence carries this entire post (manual, section 13.2.2):
+
+> **REPEATABLE READ** ... a snapshot is taken as of the start of the transaction, meaning that the transaction can see only data committed before the transaction began... whereas a snapshot is taken at the start of each statement in READ COMMITTED.
+
+MVCC does not lock the row to protect T1. Instead, T2's `UPDATE` creates a *new version* of the row and leaves the old 100-version intact in the heap. Visibility is then just bookkeeping: which versions were created by transactions my snapshot considers committed? At READ COMMITTED the snapshot refreshes per statement, so T1's second read picks up the new version. At REPEATABLE READ the snapshot is fixed for the transaction, so T1 keeps consulting the same frozen view and the old version stays visible until T1 ends.
+
+No locks, no blocking, no waiting. The two transactions never contended over anything — they simply lived in different snapshots. That is also why this fix costs nothing at read time, unlike the row-lock story from the dirty-write posts.
+
+## The visualizer
+
+<WatchFor
+  items={[
+    "Step where T1 takes its snapshot — that moment fixes what T1 can see forever after.",
+    "T2 writes 150 and commits. The new version appears in the global view — and T1 ignores it completely.",
+    "T1's second read: still 100, served from version v0. The non-repeatable read is prevented without a single lock being taken.",
+  ]}
+/>
+
+<NonRepetableRead />
+
+Read the panel labelled "Transaction States & Snapshots" as you step through: T1's Snapshot TxIDs set never grows, even after T2 commits into the global committed set. That frozen set *is* the guarantee.
+
+## The bill
+
+Stability is not free, and the invoice has two lines.
+
+**Serialization failures.** REPEATABLE READ protects your reads, but if T1 tries to *write* a row that T2 already updated and committed, PostgreSQL aborts T1 with:
+
+```
+ERROR:  could not serialize access due to concurrent update
+```
+
+That is the [lost-update post](/database-isolation-visualised-lost-updates)'s territory in detail, but the practical consequence belongs here: any application running above READ COMMITTED must have a retry loop around its transactions. Section 13.5 treats retry-on-40001 as mandatory hygiene, not optional polish.
+
+**Longer-lived snapshots.** A REPEATABLE READ transaction pins its snapshot for as long as it runs, and MVCC cannot vacuum away any dead tuple version that any live snapshot might still need to see. An hour-long reporting transaction freezes an hour of garbage in place: bloat accumulates, tables and indexes swell, autovacuum falls behind, and in the extreme case you meet the transaction-ID wraparound emergency shutdown. The manual's warning in section 24.1 exists precisely because someone, somewhere, left a `BEGIN` open over a lunch break.
+
+So the trade is explicit. READ COMMITTED sells you fresh data but lets your own transaction contradict itself. REPEATABLE READ buys self-consistency and charges retries plus snapshot pressure. For a reconciliation report — the exact workload from the hook — the second deal is obviously better. Choose deliberately either way.
+
+<SeriesNav
+  current={5}
+  prev={{ title: "Lost Updates", slug: "/database-isolation-visualised-lost-updates" }}
+  next={{ title: "Phantom Reads", slug: "/database-isolation-phantom-read" }}
+/>
