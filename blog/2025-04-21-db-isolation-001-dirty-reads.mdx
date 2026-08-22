@@ -4,6 +4,7 @@ title: "DB-001: Dirty Reads — the anomaly PostgreSQL can't have"
 date: 2025-04-21T00:00:00+00:00
 authors: [abeeshake]
 tags: [databases, transactions, mvcc, postgres]
+draft: true
 ---
 
 import TOCInline from '@theme/TOCInline';
@@ -40,9 +41,10 @@ Strip away the banking and the anomaly is three operations long:
     { tx: "T1", op: "W(x = 5000)", note: "uncommitted write" },
     { tx: "T2", op: "BEGIN" },
     { tx: "T2", op: "R(x) → 5000", note: "reads T1's uncommitted value", highlight: true },
+    { tx: "T2", op: "COMMIT", note: "withdrawal authorised against the 5000" },
     { tx: "T1", op: "ABORT", note: "the 5000 never existed" },
   ]}
-  caption="The dirty read is step 4: T2 builds on a value that dies at step 5."
+  caption="The dirty read is step 4: T2 builds on a value that dies at step 6."
 />
 
 The W→R pair is what makes it a *read* anomaly. Compare this to its sibling [dirty writes](/database-isolation-visualised-dirty-writes) — W1(x) → W2(x) — where nobody reads anything bad and the damage is done by an overwrite instead. Here the harm is entirely in the reader: T2 acts on information the database has not vouched for.
