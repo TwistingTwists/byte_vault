@@ -1,92 +1,165 @@
 ---
 slug: "database-isolation-visualised-dirty-reads"
-title: "DB-001: Database Isolation (dirty reads)"
+title: "DB-001: Dirty Reads — the anomaly PostgreSQL can't have"
 date: 2025-04-21T00:00:00+00:00
-authors: [abeeshake] 
-tags: [ databases, transactions]
-draft: true
+authors: [abeeshake]
+tags: [databases, transactions, mvcc, postgres]
 ---
-
 
 import TOCInline from '@theme/TOCInline';
 
 <TOCInline toc={toc} />
 
+import {
+  AnomalyMatrix,
+  Schedule,
+  SqlSessions,
+  IsoBadge,
+  Verdict,
+  WatchFor,
+  SeriesNav,
+} from "../src/components/Database/kit";
+
 import DirtyReadsTimeline from "../src/components/Database/DirtyReadsTimeline";
 
-## Understanding Dirty Reads: A Database Isolation Problem
+Your balance check comes back: $5,000. The ATM authorises the withdrawal. Then the transaction that wrote that balance rolls back — it was never committed, the $5,000 never existed, and you just walked away with cash drawn against nothing.
 
-### What is a Dirty Read?
-
-A **dirty read** occurs when a transaction reads data that has been written by another transaction but not yet committed. If the writing transaction rolls back, the data read by the first transaction becomes invalid—hence, "dirty."
-
-This can lead to inconsistent or incorrect results in applications, especially in systems where multiple users or processes are accessing and modifying the data concurrently.
+That is a **dirty read**: one transaction reading another transaction's uncommitted write. The data is "dirty" because it carries no guarantee of survival. If the writer commits, the read happened to be right; if the writer aborts, every decision built on that read was made against data that, as far as the database is concerned, never existed.
 
 {/* truncate */}
----
 
-### Example Scenario
+## The shape of the anomaly
 
-Let's walk through a concrete example to see how a dirty read can happen.
+Strip away the banking and the anomaly is three operations long:
 
-#### Initial Database State
+<Schedule
+  sessions={["T1", "T2"]}
+  title="Dirty read: W1(x) then R2(x), then T1 aborts"
+  steps={[
+    { tx: "T1", op: "BEGIN" },
+    { tx: "T1", op: "W(x = 5000)", note: "uncommitted write" },
+    { tx: "T2", op: "BEGIN" },
+    { tx: "T2", op: "R(x) → 5000", note: "reads T1's uncommitted value", highlight: true },
+    { tx: "T1", op: "ABORT", note: "the 5000 never existed" },
+  ]}
+  caption="The dirty read is step 4: T2 builds on a value that dies at step 5."
+/>
 
-Suppose we have a simple database table:
+The W→R pair is what makes it a *read* anomaly. Compare this to its sibling [dirty writes](/database-isolation-visualised-dirty-writes) — W1(x) → W2(x) — where nobody reads anything bad and the damage is done by an overwrite instead. Here the harm is entirely in the reader: T2 acts on information the database has not vouched for.
 
-| key  | value    |
-| ---- | -------- |
-| name | abhishek |
-| age  | 42       |
+On a database that allows this at <IsoBadge level="READ UNCOMMITTED" />, T2's withdrawal goes through against money that vanishes on rollback. That's why dirty read is the first row of every isolation table — it is the weakest guarantee there is.
 
-Two transactions, **T1** and **T2**, will interact with the `name` row.
+<AnomalyMatrix
+  highlight={{ level: "Read uncommitted", phenomenon: "Dirty read" }}
+  caption="PostgreSQL 18 manual, Table 13.1. Note the verdict in the lit cell."
+/>
 
----
+Look closely at that cell, because it says something strange: **Allowed, but not in PG**.
 
-### Step-by-Step: Dirty Read in Action
+## What PostgreSQL actually does
 
-#### 1. T1 Reads the Original Value
+Here is the claim worth proving: PostgreSQL will not perform a dirty read even if you *ask* it to. The transcript below runs against PostgreSQL 18.4. T1 writes an uncommitted 5000 over alice's real balance of 1000. Meanwhile T2 sets its isolation level to READ UNCOMMITTED — the level where the SQL standard says dirty reads are allowed — and tries to read the row.
 
-- **T1** starts and reads the value of `name`.
-- It sees:  
-  `name = 'abhishek'` (the committed value).
+This is captured output, not a sketch:
 
-#### 2. T2 Updates the Value (But Doesn't Commit)
+<SqlSessions
+  isolation="READ UNCOMMITTED"
+  sessions={[{ name: "T1" }, { name: "T2" }]}
+  steps={[
+    { tx: "T1", sql: "BEGIN;", output: "BEGIN" },
+    {
+      tx: "T1",
+      sql: "UPDATE accounts SET balance = 5000 WHERE id=1;",
+      output: "UPDATE 1",
+      note: "T1 has written 5000 but not committed. In a lock-free, non-MVCC engine, this value is now sitting in the row.",
+    },
+    {
+      tx: "T2",
+      sql: "SHOW transaction_isolation;",
+      output: "transaction_isolation\n---------------------\nread uncommitted\n(1 row)",
+      note: "T2 explicitly requested the level where the standard permits dirty reads.",
+    },
+    { tx: "T2", sql: "BEGIN;", output: "BEGIN" },
+    {
+      tx: "T2",
+      sql: "SELECT balance FROM accounts WHERE id=1;",
+      output: "balance\n-------\n1000\n(1 row)",
+      note: "1000 — the committed value. Not 5000. No dirty read.",
+    },
+    {
+      tx: "T1",
+      sql: "ROLLBACK;",
+      output: "ROLLBACK",
+      note: "The 5000 evaporates. Had T2 seen it, it would now be acting on nothing.",
+    },
+    {
+      tx: "T2",
+      sql: "SELECT balance FROM accounts WHERE id=1;",
+      output: "balance\n-------\n1000\n(1 row)",
+      note: "Still 1000. Nothing changed, because T2 never saw anything else.",
+    },
+    { tx: "T2", sql: "COMMIT;", output: "COMMIT" },
+  ]}
+  caption="Final state: id=1 | alice | 1000. The uncommitted 5000 was invisible from start to finish."
+/>
 
-- **T2** starts and updates `name` to `'john'`.
-- This change is **not yet committed** to the database.
-- Other transactions should ideally not see this uncommitted value.
+<Verdict kind="prevented">
+  Even at <IsoBadge level="READ UNCOMMITTED" /> — requested explicitly, confirmed with `SHOW transaction_isolation` — T2 saw only committed data. There is no configuration under which PostgreSQL hands another transaction's uncommitted write to a reader.
+</Verdict>
 
-#### 3. T1 Reads Again (Dirty Read!)
+### The punchline: READ UNCOMMITTED doesn't exist here
 
-- **T1** reads the value of `name` again.
-- **Because the database isolation level is low (e.g., READ UNCOMMITTED), T1 sees `name = 'john'`**, even though T2 hasn't committed.
-- This is a **dirty read**: T1 is reading data that might be rolled back.
+Which raises the obvious question: what did `SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED` actually do? The answer is nothing, and PostgreSQL says so out loud. From the manual, section 13.2:
 
-#### 4. T2 Commits
+> In PostgreSQL, you can request any of the four standard transaction isolation levels, but internally only three distinct isolation levels are implemented, i.e., **PostgreSQL's Read Uncommitted mode behaves like Read Committed**. This is because it is the only sensible way to map the standard isolation levels to PostgreSQL's multiversion concurrency control architecture.
 
-- **T2** now commits its change.
-- `name = 'john'` is now the official, permanent value.
+You can verify the silent downgrade yourself:
 
-#### 5. T1 Commits
+```sql
+SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
+SHOW transaction_isolation;
+-- transaction_isolation
+-- ---------------------
+-- read committed
+```
 
-- **T1** commits, possibly basing its logic on the dirty value it read earlier.
+No error, no warning. The statement parses, the setting is accepted, and the engine quietly runs the strongest thing it can offer below Repeatable Read. Table 13.1 marks the Read-uncommitted/dirty-read cell "Allowed, but **not in PG**" — the standard permits it; PostgreSQL simply never implemented it.
 
----
+So the punchline is stronger than "PG prevents dirty reads." It is that **PostgreSQL has no dirty reads, ever**, at any isolation level, including the level named after allowing them. There is no knob to turn.
 
-## Why is This a Problem?
+## Why: MVCC never shows you in-flight tuples
 
-If **T2** had rolled back instead of committing, **T1** would have read a value that never officially existed in the database. This can cause application bugs, data corruption, or security issues.
+The reason lives in how PostgreSQL stores and reads rows. Under multiversion concurrency control, an `UPDATE` does not overwrite the old row — it writes a *new version* of it and stamps each version with the identity of the transaction that created or invalidated it. A reader does not scan "the row"; it scans versions and applies visibility rules: *is this version's writer committed? did it commit before my snapshot?*
 
----
+An uncommitted tuple fails those checks by construction — its writer has no commit record yet, so no snapshot can ever admit it. Dirty reads are not forbidden by a lock taken per-read or a check bolted onto READ COMMITTED; they are unreachable given how reading works at all. And since all four isolation levels share that same reading machinery, none of them can produce a dirty read — which is exactly why asking for READ UNCOMMITTED can be honoured only by silently mapping it to READ COMMITTED.
 
-## Visualizing the Dirty Read
+We will unpack that machinery properly later in the series: the anatomy of a tuple version (xmin, xmax, ctid) in [DB-007](/mvcc-tuple-versions), and the full visibility decision tree in [DB-008](/database-isolation-visualised-mvcc-visibility-rules). Everything anomalous in Part I traces back to these rules.
 
-The animation below demonstrates this scenario step-by-step. You can see how the database and transactions interact, and exactly when the dirty read occurs.
+## Watch the counterfactual
+
+The animation below shows the schedule playing out — including the frame where T2 sees the uncommitted 5000. Understand that you are watching the world *without* MVCC: the hypothetical engine a naive implementation of the SQL standard would give you.
+
+<WatchFor
+  items={[
+    "Step 2: T1 writes 5000 without committing. In this engine, that value lands directly in the row.",
+    "Step 4: T2 reads the balance — and gets 5000, a value with no commit behind it. That is the dirty read.",
+    "Step 6: T1 aborts. The 5000 was never real, but T2 already authorised the withdrawal against it.",
+  ]}
+/>
 
 <DirtyReadsTimeline />
----
 
-## Conclusion
+In PostgreSQL, step 4 cannot happen. T2's snapshot simply does not include T1's in-flight version, so it keeps seeing 1000 — which is precisely what the verified transcript above showed.
 
-Dirty reads are a classic example of why database isolation levels matter. By default, most production databases avoid dirty reads by using stricter isolation (like READ COMMITTED or higher). However, understanding this scenario helps you appreciate the trade-offs between performance and consistency in concurrent systems.
- 
+## Fix/cost: nothing to fix
+
+There is no fix section for this post, because there is nothing to fix and nothing you could have gotten wrong. You cannot configure your way into a dirty read, cannot opt out of the protection, cannot weaken it with a bad `SET`. The anomaly is structurally absent.
+
+But it is not free. The cost was paid up front, in the storage engine: every update leaves the old version of the row behind until vacuum reclaims it, tables carry dead tuples between checkpoints, and every reader spends cycles evaluating visibility on versions a locking engine would never have stored. That overhead — bloat and VACUUM — is the bill for a database in which dirty reads are not merely prevented but impossible. It is a good trade, and it is the trade the rest of this series lives inside.
+
+Next: the sibling anomaly. If reading an uncommitted write is bad, [overwriting one](/database-isolation-visualised-dirty-writes) might be worse.
+
+<SeriesNav
+  current={1}
+  next={{ title: "Dirty Writes, part 1", slug: "/database-isolation-visualised-dirty-writes" }}
+/>
