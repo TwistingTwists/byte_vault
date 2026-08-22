@@ -1,0 +1,31 @@
+========================================================================
+  nonrepeatable-rc.scn
+  PostgreSQL 18.4   sessions: RC, W
+========================================================================
+
+  [RC] BEGIN
+        -- BEGIN
+
+  [RC] SELECT balance FROM accounts WHERE id=1
+        balance
+        -------
+        100    
+        (1 row)
+
+  [W] UPDATE accounts SET balance = 150 WHERE id=1
+        -- UPDATE 1
+
+  [RC] SELECT balance FROM accounts WHERE id=1
+        balance
+        -------
+        150    
+        (1 row)
+
+  [RC] COMMIT
+        -- COMMIT
+
+  --- final state ---
+  id | holder | balance
+  ---+--------+--------
+  1  | alice  | 150    
+  (1 row)

@@ -1,0 +1,41 @@
+========================================================================
+  writeskew-rr.scn
+  PostgreSQL 18.4   sessions: A, B
+========================================================================
+
+  [A] BEGIN
+        -- BEGIN
+
+  [B] BEGIN
+        -- BEGIN
+
+  [A] SELECT count(*) FROM oncall WHERE on_call
+        count
+        -----
+        2    
+        (1 row)
+
+  [B] SELECT count(*) FROM oncall WHERE on_call
+        count
+        -----
+        2    
+        (1 row)
+
+  [A] UPDATE oncall SET on_call=false WHERE name='alice'
+        -- UPDATE 1
+
+  [B] UPDATE oncall SET on_call=false WHERE name='bob'
+        -- UPDATE 1
+
+  [A] COMMIT
+        -- COMMIT
+
+  [B] COMMIT
+        -- COMMIT
+
+  --- final state ---
+  name  | on_call
+  ------+--------
+  alice | False  
+  bob   | False  
+  (2 rows)

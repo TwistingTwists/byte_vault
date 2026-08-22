@@ -1,0 +1,11 @@
+# DB-007: the old versions are still on the page -- this is what VACUUM reclaims
+!setup DROP TABLE IF EXISTS accounts
+!setup CREATE TABLE accounts(id int primary key, holder text, balance numeric)
+!setup INSERT INTO accounts VALUES (1,'alice',100)
+!setup UPDATE accounts SET balance=200 WHERE id=1
+!setup UPDATE accounts SET balance=300 WHERE id=1
+S| SELECT lp AS line_ptr, t_xmin AS xmin, t_xmax AS xmax, t_ctid AS points_to FROM heap_page_items(get_raw_page('accounts',0))
+S| SELECT count(*) AS visible_rows FROM accounts
+S| VACUUM accounts
+S| SELECT lp AS line_ptr, lp_flags, t_xmin AS xmin, t_xmax AS xmax FROM heap_page_items(get_raw_page('accounts',0))
+!final SELECT ctid, xmin, balance FROM accounts

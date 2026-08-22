@@ -1,0 +1,13 @@
+# DB-004: lost update at READ COMMITTED (the default)
+!setup DROP TABLE IF EXISTS accounts
+!setup CREATE TABLE accounts(id int primary key, holder text, balance numeric)
+!setup INSERT INTO accounts VALUES (1,'alice',100)
+T1@READ COMMITTED| BEGIN
+T2@READ COMMITTED| BEGIN
+T1| SELECT balance FROM accounts WHERE id=1
+T2| SELECT balance FROM accounts WHERE id=1
+T1| UPDATE accounts SET balance = 80 WHERE id=1
+T1| COMMIT
+T2| UPDATE accounts SET balance = 150 WHERE id=1
+T2| COMMIT
+!final SELECT * FROM accounts ORDER BY id

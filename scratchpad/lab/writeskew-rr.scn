@@ -1,0 +1,13 @@
+# DB-009: write skew at REPEATABLE READ -- invariant "at least one doctor on call"
+!setup DROP TABLE IF EXISTS oncall
+!setup CREATE TABLE oncall(name text primary key, on_call boolean)
+!setup INSERT INTO oncall VALUES ('alice',true),('bob',true)
+A@REPEATABLE READ| BEGIN
+B@REPEATABLE READ| BEGIN
+A| SELECT count(*) FROM oncall WHERE on_call
+B| SELECT count(*) FROM oncall WHERE on_call
+A| UPDATE oncall SET on_call=false WHERE name='alice'
+B| UPDATE oncall SET on_call=false WHERE name='bob'
+A| COMMIT
+B| COMMIT
+!final SELECT name, on_call FROM oncall ORDER BY name

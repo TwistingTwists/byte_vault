@@ -1,0 +1,35 @@
+========================================================================
+  dead-tuples.scn
+  PostgreSQL 18.4   sessions: S
+========================================================================
+
+  [S] SELECT lp AS line_ptr, t_xmin AS xmin, t_xmax AS xmax, t_ctid AS points_to FROM heap_page_items(get_raw_page('accounts',0))
+        line_ptr | xmin | xmax | points_to
+        ---------+------+------+----------
+        1        | 838  | 839  | (0,2)    
+        2        | 839  | 840  | (0,3)    
+        3        | 840  | 0    | (0,3)    
+        (3 rows)
+
+  [S] SELECT count(*) AS visible_rows FROM accounts
+        visible_rows
+        ------------
+        1           
+        (1 row)
+
+  [S] VACUUM accounts
+        -- VACUUM
+
+  [S] SELECT lp AS line_ptr, lp_flags, t_xmin AS xmin, t_xmax AS xmax FROM heap_page_items(get_raw_page('accounts',0))
+        line_ptr | lp_flags | xmin | xmax
+        ---------+----------+------+-----
+        1        | 2        | None | None
+        2        | 0        | None | None
+        3        | 1        | 840  | 0   
+        (3 rows)
+
+  --- final state ---
+  ctid  | xmin | balance
+  ------+------+--------
+  (0,3) | 840  | 300    
+  (1 row)

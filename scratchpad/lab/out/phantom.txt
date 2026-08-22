@@ -1,0 +1,31 @@
+========================================================================
+  phantom.scn
+  PostgreSQL 18.4   sessions: RC, W
+========================================================================
+
+  [RC] BEGIN
+        -- BEGIN
+
+  [RC] SELECT count(*) FROM employees WHERE dept='eng'
+        count
+        -----
+        2    
+        (1 row)
+
+  [W] INSERT INTO employees(name,dept) VALUES ('cy','eng')
+        -- INSERT 0 1
+
+  [RC] SELECT count(*) FROM employees WHERE dept='eng'
+        count
+        -----
+        3    
+        (1 row)
+
+  [RC] COMMIT
+        -- COMMIT
+
+  --- final state ---
+  count
+  -----
+  3    
+  (1 row)

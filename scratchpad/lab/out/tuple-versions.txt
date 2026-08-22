@@ -1,0 +1,40 @@
+========================================================================
+  tuple-versions.scn
+  PostgreSQL 18.4   sessions: S
+========================================================================
+
+  [S] SELECT ctid, xmin, xmax, * FROM accounts WHERE id=1
+        ctid  | xmin | xmax | id | holder | balance
+        ------+------+------+----+--------+--------
+        (0,1) | 878  | 0    | 1  | alice  | 100    
+        (1 row)
+
+  [S] UPDATE accounts SET balance = 200 WHERE id=1
+        -- UPDATE 1
+
+  [S] SELECT ctid, xmin, xmax, * FROM accounts WHERE id=1
+        ctid  | xmin | xmax | id | holder | balance
+        ------+------+------+----+--------+--------
+        (0,2) | 879  | 0    | 1  | alice  | 200    
+        (1 row)
+
+  [S] UPDATE accounts SET balance = 300 WHERE id=1
+        -- UPDATE 1
+
+  [S] SELECT ctid, xmin, xmax, * FROM accounts WHERE id=1
+        ctid  | xmin | xmax | id | holder | balance
+        ------+------+------+----+--------+--------
+        (0,3) | 880  | 0    | 1  | alice  | 300    
+        (1 row)
+
+  [S] SELECT pg_size_pretty(pg_table_size('accounts')) AS size, (SELECT count(*) FROM accounts) AS live_rows
+        size  | live_rows
+        ------+----------
+        16 kB | 1        
+        (1 row)
+
+  --- final state ---
+  ctid  | xmin | xmax | balance
+  ------+------+------+--------
+  (0,3) | 880  | 0    | 300    
+  (1 row)

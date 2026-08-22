@@ -1,0 +1,40 @@
+========================================================================
+  lost-update-rr.scn
+  PostgreSQL 18.4   sessions: T1, T2
+========================================================================
+
+  [T1] BEGIN
+        -- BEGIN
+
+  [T2] BEGIN
+        -- BEGIN
+
+  [T1] SELECT balance FROM accounts WHERE id=1
+        balance
+        -------
+        100    
+        (1 row)
+
+  [T2] SELECT balance FROM accounts WHERE id=1
+        balance
+        -------
+        100    
+        (1 row)
+
+  [T1] UPDATE accounts SET balance = 80 WHERE id=1
+        -- UPDATE 1
+
+  [T1] COMMIT
+        -- COMMIT
+
+  [T2] UPDATE accounts SET balance = 150 WHERE id=1
+        !! SerializationFailure: could not serialize access due to concurrent update
+
+  [T2] COMMIT
+        -- ROLLBACK
+
+  --- final state ---
+  id | holder | balance
+  ---+--------+--------
+  1  | alice  | 80     
+  (1 row)

@@ -1,0 +1,11 @@
+# DB-005: same schedule, REPEATABLE READ
+!setup DROP TABLE IF EXISTS accounts
+!setup CREATE TABLE accounts(id int primary key, holder text, balance numeric)
+!setup INSERT INTO accounts VALUES (1,'alice',100)
+RR@REPEATABLE READ| BEGIN
+RR| SELECT balance FROM accounts WHERE id=1
+W| UPDATE accounts SET balance = 150 WHERE id=1
+RR| SELECT balance FROM accounts WHERE id=1
+RR| COMMIT
+RR| SELECT balance FROM accounts WHERE id=1
+!final SELECT * FROM accounts ORDER BY id

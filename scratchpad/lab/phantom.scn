@@ -1,0 +1,10 @@
+# DB-006: phantom read -- READ COMMITTED
+!setup DROP TABLE IF EXISTS employees
+!setup CREATE TABLE employees(id serial primary key, name text, dept text)
+!setup INSERT INTO employees(name,dept) VALUES ('ana','eng'),('bo','eng')
+RC@READ COMMITTED| BEGIN
+RC| SELECT count(*) FROM employees WHERE dept='eng'
+W| INSERT INTO employees(name,dept) VALUES ('cy','eng')
+RC| SELECT count(*) FROM employees WHERE dept='eng'
+RC| COMMIT
+!final SELECT count(*) FROM employees WHERE dept='eng'

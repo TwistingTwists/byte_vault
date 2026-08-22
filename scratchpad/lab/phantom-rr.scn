@@ -1,0 +1,10 @@
+# DB-006: same schedule at REPEATABLE READ -- PG is stricter than the SQL standard
+!setup DROP TABLE IF EXISTS employees
+!setup CREATE TABLE employees(id serial primary key, name text, dept text)
+!setup INSERT INTO employees(name,dept) VALUES ('ana','eng'),('bo','eng')
+RR@REPEATABLE READ| BEGIN
+RR| SELECT count(*) FROM employees WHERE dept='eng'
+W| INSERT INTO employees(name,dept) VALUES ('cy','eng')
+RR| SELECT count(*) FROM employees WHERE dept='eng'
+RR| COMMIT
+!final SELECT count(*) FROM employees WHERE dept='eng'
