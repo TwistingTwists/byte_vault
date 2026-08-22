@@ -1,0 +1,167 @@
+---
+slug: mvcc-tuple-versions
+title: 'DB-007: A row is not a row'
+date: 2026-08-22T00:00:00+00:00
+authors: [abeeshake]
+draft: true
+tags: [databases, transactions, mvcc, postgres]
+---
+
+import TOCInline from '@theme/TOCInline';
+import {
+  Tuple,
+  TupleChain,
+  SeriesNav,
+} from '../src/components/Database/kit';
+
+# DB-007: A row is not a row
+
+<TOCInline toc={toc} />
+
+## UPDATE does not update. It inserts.
+
+Run this on a stock PostgreSQL:
+
+```sql
+UPDATE accounts SET balance = 200 WHERE id = 1;
+```
+
+It looks like an in-place mutation. It isn't. PostgreSQL's `UPDATE` **inserts a brand-new version of the row** and marks the old one as no longer current — the old row stays exactly where it was, bytes untouched, until something reclaims it.
+
+This single decision — *never overwrite, always append* — is the foundation of MVCC in PostgreSQL. Every isolation guarantee we've discussed so far exists because readers never block writers and writers never block readers: each transaction simply looks at the pile of versions and picks the one it's allowed to see.
+
+A "row" in PostgreSQL is not one thing. It is a **chain of versions**, and the query engine walks that chain on every read.
+
+## Anatomy of a tuple
+
+Every heap tuple carries a fixed 23-byte header before your data begins — the [`HeapTupleHeaderData`](https://github.com/postgres/postgres/blob/master/src/include/access/htup_details.h), documented in [Chapter 66](https://www.postgresql.org/docs/current/storage-page-layout.html) of the internals docs. Three fields do almost all the MVCC work:
+
+- **`xmin`** — the ID of the transaction that *created* this version.
+- **`xmax`** — the ID of the transaction that *deleted or superseded* it. `0` means nobody has yet.
+- **`t_ctid`** — the tuple's physical location `(page, offset)`, and its forward pointer to the next version in the chain when one exists.
+
+Here are three versions of the same logical row, side by side:
+
+<div className="not-prose my-6 flex flex-col gap-3">
+  <Tuple
+    label="v1 — inserted by txn 878"
+    xmin={878}
+    xmax={879}
+    ctid="(0,1)"
+    state="dead"
+    data={{ id: 1, holder: 'alice', balance: 100 }}
+  />
+  <Tuple
+    label="v2 — inserted by txn 879"
+    xmin={879}
+    xmax={880}
+    ctid="(0,2)"
+    state="dead"
+    data={{ id: 1, holder: 'alice', balance: 200 }}
+  />
+  <Tuple
+    label="v3 — inserted by txn 880 (current)"
+    xmin={880}
+    ctid="(0,3)"
+    data={{ id: 1, holder: 'alice', balance: 300 }}
+  />
+</div>
+
+Read any version top-down: `xmin = who wrote me`, `xmax = who replaced me`, `ctid = where I live`. A reader's entire visibility question reduces to: *is this version's `xmin` visible to my snapshot, and is its `xmax` committed yet?*
+
+## The version chain
+
+Two updates to the same row produce three versions linked by `t_ctid`. Crucially, the old versions stay on the same page — they don't move anywhere:
+
+```mermaid
+flowchart LR
+    subgraph page["heap page 0"]
+        direction LR
+        v1["LP 1<br/>xmin=878 xmax=879<br/>ctid (0,1)<br/>balance=100"] -- t_ctid --> v2["LP 2<br/>xmin=879 xmax=880<br/>ctid (0,2)<br/>balance=200"]
+        v2 -- t_ctid --> v3["LP 3<br/>xmin=880 xmax=0<br/>ctid (0,3)<br/>balance=300"]
+    end
+    style v1 stroke-dasharray: 4 4, opacity:0.55
+    style v2 stroke-dasharray: 4 4, opacity:0.55
+```
+
+The dashed tuples are still physically present — they're just invisible to new snapshots. The chain is how `UPDATE` gets away with never touching the old data: it appends at the end of the page (or another page if this one is full), flips the old tuple's `xmax`, and points forward.
+
+## Live proof
+
+You can see all of this without reading a line of C. The system columns `xmin`, `xmax`, and `ctid` are selectable like ordinary columns:
+
+```sql
+SELECT ctid, xmin, xmax, * FROM accounts WHERE id = 1;
+```
+
+From our verified lab run (PostgreSQL 18.4), fresh insert:
+
+```
+ ctid  | xmin | xmax | id | holder | balance
+-------+------+------+----+--------+---------
+ (0,1) | 878  | 0    | 1  | alice  | 100
+(1 row)
+```
+
+After the first update:
+
+```sql
+UPDATE accounts SET balance = 200 WHERE id = 1;
+```
+
+```
+ ctid  | xmin | xmax | id | holder | balance
+-------+------+------+----+--------+---------
+ (0,2) | 879  | 0    | 1  | alice  | 200
+(1 row)
+```
+
+Note what happened: the **physical location moved** (`(0,1)` → `(0,2)`), a **new transaction ID** wrote the row, and the old version is still sitting at slot 1 of page 0. After a second update we're at `(0,3)` with `xmin = 880` — while the table reports only **one** live row occupying 16 kB. Three versions, one visible.
+
+## Consequences
+
+This append-only design buys lock-free reads, but the bill arrives in stages.
+
+**Dead tuples.** Once no snapshot can ever see them again (the updating transaction committed and all older snapshots expired), superseded versions become *dead*: pure overhead on the page. In our second lab run, peeking at the page with `heap_page_items()` showed all three line pointers — two dead, one live:
+
+```
+ line_ptr | xmin | xmax | points_to
+----------+------+------+----------
+ 1        | 838  | 839  | (0,2)
+ 2        | 839  | 840  | (0,3)
+ 3        | 840  | 0    | (0,3)
+(3 rows)
+
+SELECT count(*) FROM accounts;   -- returns 1
+```
+
+**Bloat.** Dead tuples aren't free space. Every index entry pointing at a dead version is still traversed; every sequential scan still skips past those bytes; every page fill degrades. Under heavy update churn a table can grow many times larger than its live data — this is *bloat*, and it's why Postgres tables don't shrink after deletes by default.
+
+**VACUUM.** Reclamation is a separate background process. `VACUUM` scans for dead tuples, removes their line pointers, and makes the space reusable within pages. After `VACUUM accounts` on the same table, the raw page shows the cleanup plainly — dead slots emptied (`lp_flags = 0` means unused):
+
+```
+ line_ptr | lp_flags | xmin | xmax
+----------+----------+------+------
+ 1        |        2 | None | None
+ 2        |        0 | None | None
+ 3        |        1 | 840  | 0
+(3 rows)
+
+--- final state ---
+ ctid  | xmin | balance
+-------+------+--------
+ (0,3) | 840  | 300
+(1 row)
+```
+
+Autovacuum does this continuously, which is why most people never think about it — until they do.
+
+**Wraparound.** Transaction IDs are 32-bit and finite (~4 billion). Since MVCC correctness depends entirely on comparing `xmin`/`xmax` against snapshots, Postgres must never let the counter circle back and make ancient rows look "in the future." So VACUUM has a second job ([Chapter 24](https://www.postgresql.org/docs/current/routine-vacuuming.html)): *freeze* tuples in sufficiently old transactions, marking them unconditionally visible so their xids can be safely reused. Fail at this and Postgres will eventually refuse transactions entirely to protect your data — wraparound protection is the reason autovacuum sometimes seems aggressive for no apparent reason.
+
+## Why this post exists
+
+Posts 001–006 in this series were all about *behavior*: dirty writes, phantom reads, lost updates, snapshot anomalies. But look underneath any of them and you find the same mechanism. Read committed re-evaluating rows? Snapshot visibility rules walking version chains. Repeatable read blocking phantoms? Snapshots pinned against a version pile. No reader–writer locks anywhere in the series? Because there's nothing to lock — updates create, they never destroy.
+
+One design choice — a row is a chain, not a value — explains the entire observable behavior of PostgreSQL concurrency. Everything else is bookkeeping over this pile of versions, and VACUUM is the janitor that keeps the pile finite.
+
+<SeriesNav prev="/database/database-isolation-phantom-read" next="/database/database-isolation-visualised-mvcc-visibility-rules" />
