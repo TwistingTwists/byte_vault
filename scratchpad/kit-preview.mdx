@@ -1,0 +1,183 @@
+---
+title: "Kit preview (scratch — not published)"
+---
+
+import {
+  AnomalyMatrix,
+  Schedule,
+  SqlSessions,
+  Tuple,
+  TupleChain,
+  Snapshot,
+  IsoBadge,
+  Verdict,
+  WatchFor,
+  SeriesNav,
+} from '../src/components/Database/kit';
+
+# Kit preview
+
+## 1. AnomalyMatrix
+
+Plain, no highlight:
+
+<AnomalyMatrix caption="The whole map. Every post in this series lands somewhere on it." />
+
+Highlight a row:
+
+<AnomalyMatrix highlight={{ level: 'Read committed' }} showLegend={false} />
+
+Highlight a column:
+
+<AnomalyMatrix highlight={{ phenomenon: 'Phantom read' }} showLegend={false} />
+
+Highlight one cell (the interesting PG-is-stricter case):
+
+<AnomalyMatrix
+  highlight={{ level: 'REPEATABLE READ', phenomenon: 'Phantom read' }}
+  caption="The SQL standard permits phantoms here. PostgreSQL does not."
+/>
+
+## 2. Schedule
+
+<Schedule
+  title="Dirty read"
+  sessions={['T1', 'T2']}
+  steps={[
+    { tx: 'T1', op: 'BEGIN' },
+    { tx: 'T2', op: 'BEGIN' },
+    { tx: 'T1', op: "UPDATE t SET name = 'john'", note: 'not committed yet' },
+    { tx: 'T2', op: 'SELECT name FROM t', note: "reads 'john'", highlight: true },
+    { tx: 'T1', op: 'ROLLBACK', note: "the value T2 read never existed" },
+  ]}
+  caption="Step 4 is the anomaly: T2 read a value that was rolled back."
+/>
+
+Three sessions:
+
+<Schedule
+  sessions={['T1', 'T2', 'T3']}
+  steps={[
+    { tx: 'T1', op: 'BEGIN' },
+    { tx: 'T2', op: 'BEGIN' },
+    { tx: 'T3', op: 'BEGIN' },
+    { tx: 'T2', op: 'UPDATE accounts SET bal = bal - 10' },
+    { tx: 'T3', op: 'SELECT sum(bal) FROM accounts', highlight: true },
+    { tx: 'T1', op: 'COMMIT' },
+  ]}
+/>
+
+## 3. SqlSessions
+
+<SqlSessions
+  isolation="REPEATABLE READ"
+  sessions={[{ name: 'T1' }, { name: 'T2' }]}
+  steps={[
+    {
+      tx: 'T1',
+      sql: 'BEGIN ISOLATION LEVEL REPEATABLE READ;\nSELECT bal FROM accounts WHERE id = 1;',
+      output: ' bal \n-----\n 100\n(1 row)',
+    },
+    {
+      tx: 'T2',
+      sql: 'BEGIN;\nUPDATE accounts SET bal = 90 WHERE id = 1;\nCOMMIT;',
+      output: 'UPDATE 1\nCOMMIT',
+      note: 'Committed while T1 is still open.',
+    },
+    {
+      tx: 'T1',
+      sql: 'SELECT bal FROM accounts WHERE id = 1;',
+      output: ' bal \n-----\n 100\n(1 row)',
+      note: 'Still 100 — T1 reads from its snapshot.',
+    },
+    {
+      tx: 'T1',
+      sql: 'UPDATE accounts SET bal = 80 WHERE id = 1;',
+      error: 'ERROR:  could not serialize access due to concurrent update',
+    },
+    {
+      tx: 'T2',
+      sql: 'UPDATE accounts SET bal = 70 WHERE id = 1;',
+      blocked: true,
+    },
+  ]}
+  caption="Captured from PostgreSQL 18."
+/>
+
+## 4. Tuple
+
+Inline: the row currently looks like <Tuple xmin="742" ctid="(0,1)" data={{ id: 1, bal: 100 }} /> in the heap.
+
+<TupleChain
+  label="accounts (id = 1) after two UPDATEs"
+  tuples={[
+    { xmin: '742', xmax: '801', ctid: '(0,1)', data: { id: 1, bal: 100 }, state: 'dead', label: 'v1' },
+    { xmin: '801', xmax: '815', ctid: '(0,2)', data: { id: 1, bal: 90 }, state: 'dead', label: 'v2' },
+    { xmin: '815', ctid: '(0,3)', data: { id: 1, bal: 80 }, state: 'uncommitted', label: 'v3 (in flight)' },
+  ]}
+/>
+
+<TupleChain
+  tuples={[
+    { xmin: '900', ctid: '(0,7)', data: { id: 2, name: 'abhishek' }, state: 'live' },
+  ]}
+/>
+
+## 5. Snapshot
+
+<Snapshot xmin={100} xmax={105} xip={[102, 104]} label="T2's snapshot" taken="at its first statement" />
+
+<Snapshot xmin={100} xmax={101} label="A snapshot with nothing in flight" />
+
+## 6. IsoBadge
+
+PostgreSQL's default is <IsoBadge level="READ COMMITTED" />, but you can ask for
+<IsoBadge level="REPEATABLE READ" /> or <IsoBadge level="SERIALIZABLE" />.
+Asking for <IsoBadge level="READ UNCOMMITTED" /> silently gets you read committed.
+
+## 7. Verdict
+
+<Verdict kind="allowed">
+  At <IsoBadge level="READ COMMITTED" />, the same query in the same transaction can
+  return different rows. That is a nonrepeatable read, and it is allowed.
+</Verdict>
+
+<Verdict kind="prevented">
+  Dirty reads are impossible in PostgreSQL at every isolation level, because MVCC
+  never exposes an uncommitted tuple version to another snapshot.
+</Verdict>
+
+<Verdict kind="error" title="You get a 40001">
+  Under <IsoBadge level="SERIALIZABLE" />, the second transaction is aborted with
+  <code>could not serialize access due to read/write dependencies</code>. Retry it.
+</Verdict>
+
+<Verdict kind="blocked">
+  The second <code>UPDATE</code> waits on a row lock until the first transaction
+  commits or rolls back.
+</Verdict>
+
+## 8. WatchFor
+
+<WatchFor
+  items={[
+    'The moment T2 commits — watch T1 keep reading the old value.',
+    'The xmax field on the old tuple version.',
+    'Which snapshot each SELECT is evaluated against.',
+  ]}
+/>
+
+<WatchFor title="Before you scrub the timeline">
+  Notice that <strong>nothing</strong> in T1 changes when T2 commits.
+</WatchFor>
+
+## 9. SeriesNav
+
+<SeriesNav
+  current={4}
+  total={10}
+  prev={{ title: 'DB-003: Lost updates', slug: '/blog/database-isolation-lost-updates' }}
+  next={{ title: 'DB-005: Phantom reads', slug: '/blog/database-isolation-phantom-reads' }}
+/>
+
+<SeriesNav current={1} total={10} next={{ title: 'DB-002: Dirty writes', slug: '/blog/db-002' }} />

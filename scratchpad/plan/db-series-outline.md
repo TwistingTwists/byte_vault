@@ -59,6 +59,30 @@ slug `database-isolation-visualised-dirty-writes` | `DirtyWritesTimeline`
 - Fix/cost: free, but it's where deadlocks come from -> forward-ref
 - Verify: capture the real block, real wait event, real final value
 
+### !! EDITORIAL CONSTRAINT for DB-002 (discovered from verified runs)
+
+`DirtyWritesTimeline` ends on the caption **"Dirty Write Occurred!"** and its steps are:
+  T1 begin / T1 read $1000 / T1 calc $1000-$200 / T1 write $800 (uncommitted)
+  T2 begin / T2 read $1000 / T2 calc $1000-$300 / T2 write $700  <- highlighted
+  "Dirty Write Occurred!"
+
+Real PostgreSQL CANNOT reach that final step: T2's UPDATE blocks on
+Lock/transactionid until T1 commits (verified, out/dirty-write.txt).
+
+So the component depicts a HYPOTHETICAL lock-free engine, not PG. The post must
+say so explicitly, or its own SQL transcript will contradict its animation.
+Recommended framing: the animation shows what a database WITHOUT row locks would
+do; the SQL shows what PG does instead; the gap between them IS the lesson.
+Do not silently present the animation as PG behaviour.
+
+Minor: the component's status strings skip "T2 reads balance=$1000" (jumps from
+'Transaction T2 begins' to 'T2 calculates'). Cosmetic; note but do not fix
+unless trivial.
+
+Forward-ref material: out/deadlock.txt is a REAL deadlock with the cycle in the
+DETAIL line -- the row lock that forbids dirty writes is exactly what makes
+deadlocks possible. Good closing hook for part 1.
+
 ## DB-003 — Dirty Write, part 2: why rollback cannot save you
 slug `database-isolation-visualised-dirty-writes2` | `TransactionsV5`
 Distinct angle, not a duplicate of 002: 002 = the anomaly, 003 = why it breaks atomicity.
