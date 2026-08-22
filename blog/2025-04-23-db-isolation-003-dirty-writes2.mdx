@@ -1,17 +1,170 @@
 ---
 slug: "database-isolation-visualised-dirty-writes2"
-title: "DB-003: Dirty Writes"
+title: "DB-003: Dirty Writes, part 2 — why rollback cannot save you"
 date: 2025-04-23T00:00:00+00:00
 authors: [abeeshake] 
-tags: [ databases, transactions]
+tags: [databases, transactions, locking, postgres]
 draft: true
 ---
-
 
 import TOCInline from '@theme/TOCInline';
 
 <TOCInline toc={toc} />
 
+import {
+  Schedule,
+  SqlSessions,
+  IsoBadge,
+  Verdict,
+  WatchFor,
+  SeriesNav,
+} from "../src/components/Database/kit";
+
 import FullScreenTransactionVisualizer from "../src/components/Database/FullScreenTransactionVisualizer";
 
+[Part 1](/database-isolation-visualised-dirty-writes) ended on a promise: the real reason dirty writes are forbidden is not the interleaving itself — it's what the interleaving does to `ROLLBACK`. Time to collect.
+
+Here is the schedule that breaks it. T1 writes `x = 120`. Before T1 commits, T2 overwrites `x = 80`. Then T1 commits. Then T2 **aborts**.
+
+<WatchFor
+  items={[
+    "Step 3: T2 writes 80 over T1's uncommitted 120. Two uncommitted writes are stacked.",
+    "Step 4: T1 commits. Its 120 becomes the committed value of x.",
+    "Step 8: T2 aborts. Rollback must undo T2's write — but what does 'undo' mean when T1 committed on top?",
+  ]}
+/>
+
+<Schedule
+  sessions={["T1", "T2"]}
+  title="Dirty write with an abort: W1(x), W2(x), commit1, abort2"
+  steps={[
+    { tx: "T1", op: "BEGIN" },
+    { tx: "T1", op: "W(x = 120)", note: "uncommitted" },
+    { tx: "T2", op: "W(x = 80)", note: "overwrites T1's uncommitted 120", highlight: true },
+    { tx: "T1", op: "COMMIT", note: "x = 120 is now the committed value" },
+    { tx: "T2", op: "ABORT", note: "rollback must restore... what?" },
+  ]}
+  caption="The abort at step 5 is where a storage engine without row locks runs out of answers."
+/>
+
+{/* truncate */}
+
+## Rollback needs a "before"
+
+Atomicity is a promise about aborts: if a transaction rolls back, the database looks as if it never ran. To keep that promise, the engine keeps an **undo log** — for every write it records the value *before* the write, so that on abort it can put the old value back. Undo is only well-defined if there is exactly one value to go back to.
+
+A dirty write destroys that. Walk through the schedule again and try to be the undo machinery:
+
+- T1 wrote `x = 120` uncommitted. Its undo entry says: *restore whatever x was before*.
+- T2 wrote `x = 80` **on top of T1's 120**. Its undo entry also says: *restore whatever x was before* — which, from T2's point of view, is T1's uncommitted 120.
+- Then T1 commits, promoting its 120 to the committed value.
+
+Now T2 aborts, and its undo entry fires: restore the value before T2's write. But that value is **a transaction state that no longer exists** — T1 already committed through it. Restoring 120 would be a no-op masquerading as a repair; restoring the original pre-T1 value would silently delete T1's committed work. There are three plausible answers — do nothing, restore 120, restore the pre-T1 value — and two of them are wrong in different ways:
+
+```mermaid
+flowchart TD
+    subgraph timeline["x's history"]
+        direction LR
+        A["x = old"] -->|"T1 W(x=120)
+        undo: → old"| B["120
+        (uncommitted, T1)"] -->|"T2 W(x=80)
+        undo: → 120 ?"| C["80
+        (uncommitted, T2)"] -->|"T1 COMMIT"| D["x = 120
+        (committed)"]
+    end
+    D --> E{"T2 ABORT:
+    what does undo restore?"}
+    E -->|"restore 120"| F["No-op dressed up
+    as a repair — T1's
+    commit already did this"]
+    E -->|"restore old"| G["Erases T1's committed
+    write — atomicity broken
+    for the WRONG transaction"]
+    E -->|"do nothing"| H["Correct here — by luck,
+    not by rule. Swap the
+    order and it isn't."]
+```
+
+That is diagram D-A, and it is the whole argument: **dirty writes make rollback ill-defined**. The undo log stops being a record of "the value before my write" and becomes a record of values belonging to other transactions' futures — futures that may never happen, or may happen twice.
+
+## Why the innocent-looking case is still broken
+
+Notice the uncomfortable detail: in this exact ordering, doing nothing happens to produce the right answer. T2 aborts, its 80 evaporates, and x stays at T1's committed 120. The component below demos precisely this sequence — watch it play out, and resist the feeling that everything worked out.
+
 <FullScreenTransactionVisualizer />
+
+It worked out because T1 committed *last among the writers whose values survived*. Reorder one event and the luck runs out. If T2 had aborted *before* T1 committed — or if T1 had aborted instead, leaving T2 to undo back onto a dead transaction's slot — the same three-way ambiguity resolves differently, and no rule tells the engine which way. An anomaly you can't detect and can't define a recovery for is not a bug you fix; it's one you make unreachable.
+
+This is also why the definition in [part 1](/database-isolation-visualised-dirty-writes) matters so much: the harm is not "two writes collided". It's that after the collision, *no transaction boundary means anything anymore*. T1's commit claims durability; T2's abort claims restoration; the two claims contradict each other, because they were made about overlapping versions of the same row.
+
+## What PostgreSQL actually does
+
+Same scenario, run against PostgreSQL 18.4 at the default <IsoBadge level="READ COMMITTED" /> level. The answer to "which value does rollback restore" is: **the question never comes up**, because T2's second write waits for T1 to resolve first.
+
+<SqlSessions
+  isolation="READ COMMITTED"
+  sessions={[{ name: "T1" }, { name: "T2" }]}
+  steps={[
+    { tx: "T1", sql: "BEGIN;", output: "BEGIN" },
+    {
+      tx: "T1",
+      sql: "UPDATE accounts SET balance = balance - 200 WHERE id=1;",
+      output: "UPDATE 1",
+      note: "T1 takes the row lock on id=1 and holds it until it ends.",
+    },
+    { tx: "T2", sql: "BEGIN;", output: "BEGIN" },
+    {
+      tx: "T2",
+      sql: "UPDATE accounts SET balance = balance - 200 WHERE id=1;",
+      blocked: true,
+      note: "Observed from a third connection: wait_event_type=Lock, wait_event=transactionid, blocked by T1's backend pid. T2 cannot layer its write on top of T1's uncommitted one.",
+    },
+    {
+      tx: "T1",
+      sql: "COMMIT;",
+      output: "COMMIT",
+      note: "T1's write becomes the committed value. Only now does T2 proceed.",
+    },
+    {
+      tx: "T2",
+      sql: "SELECT balance FROM accounts WHERE id=1;",
+      output: "balance\n-------\n800\n(1 row)",
+      note: "T2 re-targets the row version T1 left behind — the updated, committed one.",
+    },
+    {
+      tx: "T2",
+      sql: "ROLLBACK;",
+      output: "ROLLBACK",
+      note: "T2 aborts. Its undo restores the single, unambiguous pre-image: the row as T1 committed it.",
+    },
+  ]}
+  caption="Final state: id=1 | alice | 800 — T1's committed value, untouched by T2's abort."
+/>
+
+<Verdict kind="prevented">
+  Because T2's write waited on T1's lock, T2's undo entry recorded the row as <em>T1 left it</em> — one committed value, one correct pre-image. The ambiguity above requires two uncommitted writes on one row; the row lock makes that state unreachable, so rollback always has exactly one answer.
+</Verdict>
+
+The deadlock transcript from part 1 says the same thing from the failure side. When two transactions each hold a row lock the other needs, PostgreSQL reports the cycle explicitly:
+
+```
+DETAIL:  Process 456 waits for ShareLock on transaction 940; blocked by process 455.
+Process 455 waits for ShareLock on transaction 941; blocked by process 456.
+CONTEXT:  while updating tuple (0,1) in relation "accounts"
+```
+
+Read those lines as evidence about what the engine is spending: every writer parks on the previous writer's transaction id before touching the tuple. That waiting *is* the mechanism. It is why the DETAIL lines exist, and it is why an undo log in PostgreSQL never contains a reference to another live transaction's uncommitted slot.
+
+## The row lock from part 1 is not optional
+
+Part 1 framed the row lock as a cost: it buys freedom from dirty writes and pays in blocking, wait events, and deadlocks. Part 2 is the stronger framing. Without it, the engine would not merely allow a weird interleaving — it would be unable to define what `ROLLBACK` means whenever one occurred. Atomicity itself depends on the invariant that **a transaction's writes are layered only on committed state**. The row lock is how that invariant is enforced, one tuple at a time.
+
+So when your hot-row update blocks behind someone else's transaction and `pg_stat_activity` shows `Lock/transactionid`, that wait is not overhead to engineer away. It is the database refusing to let two transactions write history it couldn't unwind.
+
+Next up, the anomaly that survives all of this: both transactions behave perfectly legally, every read sees committed data, the lock serialises them properly — and an update still vanishes. That's the [lost update](/database-isolation-visualised-lost-updates).
+
+<SeriesNav
+  current={3}
+  prev={{ title: "Dirty Writes, part 1", slug: "/database-isolation-visualised-dirty-writes" }}
+  next={{ title: "Lost Updates", slug: "/database-isolation-visualised-lost-updates" }}
+/>
