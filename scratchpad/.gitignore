@@ -1,0 +1,7 @@
+# heavy / regenerable artifacts — keep plans and scenarios, not these
+*.pdf
+pg18.txt
+.venv/
+__pycache__/
+out/
+pgbook/
