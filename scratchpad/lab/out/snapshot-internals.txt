@@ -1,0 +1,67 @@
+========================================================================
+  /Users/abhishek/Downloads/experiments/byte_vault/scratchpad/lab/snapshot-internals.scn
+  PostgreSQL 18.4   sessions: A, B, C
+========================================================================
+
+  [A] BEGIN
+        -- BEGIN
+
+  [A] SELECT pg_current_xact_id() AS a_xid
+        a_xid
+        -----
+        935  
+        (1 row)
+
+  [B] BEGIN
+        -- BEGIN
+
+  [B] SELECT pg_current_xact_id() AS b_xid
+        b_xid
+        -----
+        936  
+        (1 row)
+
+  [A] UPDATE accounts SET balance=999 WHERE id=1
+        -- UPDATE 1
+
+  [B] COMMIT
+        -- COMMIT
+
+  [C] BEGIN
+        -- BEGIN
+
+  [C] SELECT pg_current_snapshot() AS snapshot
+        snapshot   
+        -----------
+        935:937:935
+        (1 row)
+
+  [C] SELECT balance FROM accounts WHERE id=1
+        balance
+        -------
+        100    
+        (1 row)
+
+  [A] COMMIT
+        -- COMMIT
+
+  [C] SELECT pg_current_snapshot() AS still_the_same
+        still_the_same
+        --------------
+        935:937:935   
+        (1 row)
+
+  [C] SELECT balance FROM accounts WHERE id=1
+        balance
+        -------
+        100    
+        (1 row)
+
+  [C] COMMIT
+        -- COMMIT
+
+  --- final state ---
+  balance
+  -------
+  999    
+  (1 row)

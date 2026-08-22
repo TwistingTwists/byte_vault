@@ -1,0 +1,15 @@
+# DB-004 fix 1: SELECT FOR UPDATE. The lock makes T2 wait, and when it wakes it
+# re-reads the FRESH value (80, not its stale 100). The application must then
+# compute from that fresh value -- the lock alone is not the fix, re-reading is.
+!setup DROP TABLE IF EXISTS accounts
+!setup CREATE TABLE accounts(id int primary key, holder text, balance numeric)
+!setup INSERT INTO accounts VALUES (1,'alice',100)
+T1@READ COMMITTED| BEGIN
+T2@READ COMMITTED| BEGIN
+T1| SELECT balance FROM accounts WHERE id=1 FOR UPDATE
+T2| SELECT balance FROM accounts WHERE id=1 FOR UPDATE
+T1| UPDATE accounts SET balance = 100 - 20 WHERE id=1
+T1| COMMIT
+T2| UPDATE accounts SET balance = 80 + 50 WHERE id=1
+T2| COMMIT
+!final SELECT * FROM accounts ORDER BY id

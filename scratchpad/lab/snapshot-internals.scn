@@ -1,0 +1,19 @@
+# DB-008: a snapshot is (xmin, xmax, xip[]). Here A stays open while B commits,
+# so A's xid lands in C's in-progress list and C can never see A's work.
+!setup DROP TABLE IF EXISTS accounts
+!setup CREATE TABLE accounts(id int primary key, holder text, balance numeric)
+!setup INSERT INTO accounts VALUES (1,'alice',100)
+A| BEGIN
+A| SELECT pg_current_xact_id() AS a_xid
+B| BEGIN
+B| SELECT pg_current_xact_id() AS b_xid
+A| UPDATE accounts SET balance=999 WHERE id=1
+B| COMMIT
+C@REPEATABLE READ| BEGIN
+C| SELECT pg_current_snapshot() AS snapshot
+C| SELECT balance FROM accounts WHERE id=1
+A| COMMIT
+C| SELECT pg_current_snapshot() AS still_the_same
+C| SELECT balance FROM accounts WHERE id=1
+C| COMMIT
+!final SELECT balance FROM accounts

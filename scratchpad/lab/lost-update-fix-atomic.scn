@@ -1,0 +1,11 @@
+# DB-004 fix 2: do the arithmetic in the database, no read-modify-write at all
+!setup DROP TABLE IF EXISTS accounts
+!setup CREATE TABLE accounts(id int primary key, holder text, balance numeric)
+!setup INSERT INTO accounts VALUES (1,'alice',100)
+T1@READ COMMITTED| BEGIN
+T2@READ COMMITTED| BEGIN
+T1| UPDATE accounts SET balance = balance - 20 WHERE id=1
+T2| UPDATE accounts SET balance = balance + 50 WHERE id=1
+T1| COMMIT
+T2| COMMIT
+!final SELECT * FROM accounts ORDER BY id
