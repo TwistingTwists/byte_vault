@@ -1,640 +1,371 @@
 // src/components/Database/DirtyReadsTimeline.tsx
+//
+// The dirty-read schedule from DB-001, played out on the hypothetical engine the
+// post describes: no MVCC, no read locks, so an uncommitted write is visible in
+// the row. T1 writes 5000 over alice's real balance of 1000 and never commits;
+// T2 reads it, commits a withdrawal against it, and only then does T1 abort.
+//
+// That last beat is the whole anomaly. A dirty read where the writer *commits*
+// is indistinguishable in outcome from a non-repeatable read — the value the
+// reader saw turns out to be true. Only the abort makes the read provably
+// phantom, which is why the schedule here is ANSI A1: w1(x) r2(x) c2 a1.
+//
+// Step numbering is load-bearing: the <WatchFor> block directly above this
+// component in the post calls out steps 2 (write), 4 (dirty read) and 6 (abort),
+// and the paragraph below it says "step 4 cannot happen" in PostgreSQL. STEPS[0]
+// is the pre-run initial state and deliberately gets no dot on the lanes, so
+// event N on the timeline is step N in the prose.
+//
+// Each step is an explicit, self-contained snapshot rather than a diff applied
+// on top of the previous one — "what does T1/T2 show at step N" is then trivially
+// correct and auditable, with no incremental-update drift.
 
-import React, { useState, useCallback, useRef, useEffect } from 'react';
-import confetti from 'canvas-confetti';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 
-// --- Type Definitions ---
-interface AnimationStateType {
-  isRunning: boolean;
-  isPaused: boolean;
-  currentStep: number;
-  totalSteps: number;
-  speed: number;
-}
+type Actor = 'T1' | 'T2' | null;
 
-interface DbDataState {
-  key: string;
+interface DbState {
   committedValue: string;
   uncommittedValue: string | null;
-  writerTx: 'T1' | 'T2' | null; // Which Tx holds the uncommitted write
+  writerTx: Actor;
 }
 
-interface TransactionState {
-  status: 'idle' | 'reading' | 'writing' | 'holding_read' | 'holding_uncommitted_write' | 'committed' | 'error_dirty_read';
+interface TxState {
+  status: 'idle' | 'open' | 'holding_uncommitted_write' | 'dirty_read' | 'committed' | 'aborted';
   lastReadValue: string | null;
-  isDirtyRead: boolean; // Flag specifically for the dirty read state
+  isDirtyRead: boolean;
+  /** The value this tx read has since been proven never to have existed. */
+  readVanished: boolean;
 }
 
-interface SystemStateType {
-  dbData: DbDataState;
-  transaction1: TransactionState;
-  transaction2: TransactionState;
+interface StepState {
+  actor: Actor; // who acts in this step; drives which timeline lane it sits on
+  label: string; // short timeline label
+  caption: string; // one-line narrative shown below the panels
+  anomaly?: boolean;
+  db: DbState;
+  t1: TxState;
+  t2: TxState;
 }
 
-// --- Component ---
+const DB_KEY = 'balance';
+const INITIAL_VALUE = '1000';
+const WRITTEN_VALUE = '5000';
+
+const IDLE: TxState = { status: 'idle', lastReadValue: null, isDirtyRead: false, readVanished: false };
+const OPEN: TxState = { status: 'open', lastReadValue: null, isDirtyRead: false, readVanished: false };
+const T1_WROTE: TxState = { status: 'holding_uncommitted_write', lastReadValue: null, isDirtyRead: false, readVanished: false };
+
+const COMMITTED_DB: DbState = { committedValue: INITIAL_VALUE, uncommittedValue: null, writerTx: null };
+const DIRTY_DB: DbState = { committedValue: INITIAL_VALUE, uncommittedValue: WRITTEN_VALUE, writerTx: 'T1' };
+
+// STEPS[0] is the initial state, not an event: the lanes render STEPS[1..6], so
+// timeline event N === STEPS[N] === "step N" as the post's WatchFor numbers them.
+const STEPS: StepState[] = [
+  {
+    actor: null, label: 'start',
+    caption: `Initial state: ${DB_KEY} = ${INITIAL_VALUE}, committed. Neither transaction has started.`,
+    db: COMMITTED_DB, t1: IDLE, t2: IDLE,
+  },
+  {
+    actor: 'T1', label: 'BEGIN',
+    caption: `T1 begins.`,
+    db: COMMITTED_DB, t1: OPEN, t2: IDLE,
+  },
+  {
+    actor: 'T1', label: `W ${WRITTEN_VALUE}`,
+    caption: `T1 writes ${DB_KEY} = ${WRITTEN_VALUE} and does not commit. In this engine that value lands directly in the row.`,
+    db: DIRTY_DB, t1: T1_WROTE, t2: IDLE,
+  },
+  {
+    actor: 'T2', label: 'BEGIN',
+    caption: `T2 begins, while T1's write is still in flight.`,
+    db: DIRTY_DB, t1: T1_WROTE, t2: OPEN,
+  },
+  {
+    actor: 'T2', label: `R → ${WRITTEN_VALUE}`, anomaly: true,
+    caption: `T2 reads ${DB_KEY} → ${WRITTEN_VALUE} — a dirty read: no commit stands behind this value.`,
+    db: DIRTY_DB, t1: T1_WROTE,
+    t2: { status: 'dirty_read', lastReadValue: WRITTEN_VALUE, isDirtyRead: true, readVanished: false },
+  },
+  {
+    actor: 'T2', label: 'COMMIT',
+    caption: `T2 commits, authorising the withdrawal against the ${WRITTEN_VALUE} it read.`,
+    db: DIRTY_DB, t1: T1_WROTE,
+    t2: { status: 'committed', lastReadValue: WRITTEN_VALUE, isDirtyRead: true, readVanished: false },
+  },
+  {
+    actor: 'T1', label: 'ABORT',
+    caption: `T1 aborts. The ${WRITTEN_VALUE} evaporates — ${DB_KEY} is ${INITIAL_VALUE} again, and T2 has already committed against money that never existed.`,
+    db: COMMITTED_DB,
+    t1: { status: 'aborted', lastReadValue: null, isDirtyRead: false, readVanished: false },
+    t2: { status: 'committed', lastReadValue: WRITTEN_VALUE, isDirtyRead: true, readVanished: true },
+  },
+];
+
+const LAST_STEP = STEPS.length - 1;
+const EVENTS = STEPS.slice(1); // the six numbered events that get lane dots
+const LAST_EVENT = EVENTS.length - 1;
+
+// The uncommitted window: from T1's write (step 2) to T1's abort (step 6).
+// Indices into EVENTS; the matching STEPS index is always one higher.
+const WRITE_EVENT = 1;
+const ABORT_EVENT = LAST_EVENT;
+const WRITE_STEP = WRITE_EVENT + 1;
+const ABORT_STEP = ABORT_EVENT + 1;
+
+// Lane geometry. Rules, dots and the window bar all resolve through the same
+// two constants, so they stay aligned at every width — mixing a rem inset for
+// the rules with a percentage for the dots only agrees at one viewport size.
+const LANE_LEFT = '2.25rem';
+const LANE_RIGHT = '0.5rem';
+const SPAN = `(100% - ${LANE_LEFT} - ${LANE_RIGHT})`;
+const posAt = (f: number) => `calc(${LANE_LEFT} + ${SPAN} * ${f})`;
+const spanOf = (f: number) => `calc(${SPAN} * ${f})`;
+const fracOf = (i: number) => i / LAST_EVENT;
+
+const actorColor = (actor: Actor) =>
+  actor === 'T1'
+    ? 'text-cyan-700 dark:text-cyan-400'
+    : actor === 'T2'
+    ? 'text-orange-700 dark:text-orange-400'
+    : 'text-gray-400 dark:text-gray-500';
+
+const statusLabel: Record<TxState['status'], string> = {
+  idle: 'idle',
+  open: 'open',
+  holding_uncommitted_write: 'holding uncommitted write',
+  dirty_read: 'dirty read',
+  committed: 'committed',
+  aborted: 'aborted',
+};
+
 const DirtyReadsTimeline: React.FC = () => {
-  const [animationState, setAnimationState] = useState<AnimationStateType>({
-    isRunning: false,
-    isPaused: false,
-    currentStep: 0,
-    totalSteps: 7, // Steps 0 through 6 for Dirty Read scenario
-    speed: 1,
-  });
+  const [currentStep, setCurrentStep] = useState(0);
+  const [isRunning, setIsRunning] = useState(false);
+  const [speed, setSpeed] = useState(1);
 
-  const [systemState, setSystemState] = useState<SystemStateType>({
-    dbData: { key: 'name', committedValue: 'abhishek', uncommittedValue: null, writerTx: null },
-    transaction1: { status: 'idle', lastReadValue: null, isDirtyRead: false },
-    transaction2: { status: 'idle', lastReadValue: null, isDirtyRead: false },
-  });
-
-  const [currentStatus, setCurrentStatus] = useState<string>("Ready to visualize Dirty Read.");
-
-  // Refs for confetti buttons
-  const playBtnRef = useRef<HTMLButtonElement>(null);
-  const stepBtnRef = useRef<HTMLButtonElement>(null);
-  const resetBtnRef = useRef<HTMLButtonElement>(null);
-
-  // Ref to track if confetti has already fired for each button
-  const confettiFired = useRef({ play: false, step: false, reset: false });
-
-  // Define the animation steps and their effects on system state
-  const animationSteps = [
-    // Step 0: Initial State
-    {
-      action: () => {
-        resetSimulation();
-        return "Initial State: Database 'name' = 'abhishek'. Transactions Idle.";
-      }
-    },
-    // Step 1: T1 Reads Initial Value
-    {
-      action: () => {
-        setSystemState(prev => ({
-          ...prev,
-          transaction1: { 
-            ...prev.transaction1, 
-            status: 'holding_read', 
-            lastReadValue: prev.dbData.committedValue 
-          }
-        }));
-        return `T1: Reads 'name'. Value = '${systemState.dbData.committedValue}' (Committed).`;
-      }
-    },
-    // Step 2: T2 Begins Write Operation
-    {
-      action: () => {
-        setSystemState(prev => ({
-          ...prev,
-          transaction2: { ...prev.transaction2, status: 'writing' }
-        }));
-        return `T2: Begins writing 'john' to 'name'.`;
-      }
-    },
-    // Step 3: T2 Completes Write (Uncommitted)
-    {
-      action: () => {
-        setSystemState(prev => ({
-          ...prev,
-          dbData: {
-            ...prev.dbData,
-            uncommittedValue: 'john',
-            writerTx: 'T2'
-          },
-          transaction2: { ...prev.transaction2, status: 'holding_uncommitted_write' }
-        }));
-        return `T2: Finishes writing. 'name' now has uncommitted value 'john'.`;
-      }
-    },
-    // Step 4: T1 Reads Again (Dirty Read!)
-    {
-      action: () => {
-        const valueRead = systemState.dbData.uncommittedValue ?? systemState.dbData.committedValue;
-        const isDirty = systemState.dbData.uncommittedValue !== null;
-        
-        setSystemState(prev => ({
-          ...prev,
-          transaction1: {
-            ...prev.transaction1,
-            status: isDirty ? 'error_dirty_read' : 'holding_read',
-            lastReadValue: valueRead,
-            isDirtyRead: isDirty
-          }
-        }));
-
-        const statusMessage = `T1: Reads 'name' again. Value = '${valueRead}'.`;
-        return isDirty
-          ? `${statusMessage} *** DIRTY READ! *** (Reading uncommitted data from T2)`
-          : `${statusMessage} (Committed)`;
-      }
-    },
-    // Step 5: T2 Commits its Write
-    {
-      action: () => {
-        setSystemState(prev => ({
-          ...prev,
-          dbData: {
-            ...prev.dbData,
-            committedValue: prev.dbData.uncommittedValue ?? prev.dbData.committedValue,
-            uncommittedValue: null,
-            writerTx: null
-          },
-          transaction2: { ...prev.transaction2, status: 'committed' }
-        }));
-        return `T2: Commits the write. 'name' is now permanently 'john'.`;
-      }
-    },
-    // Step 6: T1 Commits (Potentially Based on Dirty Data)
-    {
-      action: () => {
-        setSystemState(prev => ({
-          ...prev,
-          transaction1: { ...prev.transaction1, status: 'committed', isDirtyRead: false }
-        }));
-        return `T1: Commits. (Note: T1's logic might have been based on the dirty value '${systemState.transaction1.lastReadValue}')`;
-      }
-    },
-    // Step 7: End State
-    {
-      action: () => {
-        setAnimationState(prev => ({ ...prev, isRunning: false, isPaused: false }));
-        return "Simulation Complete. Final committed value for 'name' is 'john'.";
-      }
-    }
-  ];
-
-  // Reset simulation to initial state
-  const resetSimulation = useCallback(() => {
-    setAnimationState(prev => ({ ...prev, isRunning: false, isPaused: false, currentStep: 0 }));
-    const initialDbState = { key: 'name', committedValue: 'abhishek', uncommittedValue: null, writerTx: null };
-    const initialTxState: TransactionState = { status: 'idle', lastReadValue: null, isDirtyRead: false };
-    
-    setSystemState({
-      dbData: initialDbState,
-      transaction1: { ...initialTxState },
-      transaction2: { ...initialTxState },
-    });
-    
-    setCurrentStatus("Simulation Reset. Ready to visualize Dirty Read.");
-  }, []);
-
-  // Confetti helper
-  const triggerConfetti = (btnRef: React.RefObject<HTMLButtonElement>, key: 'play' | 'step' | 'reset') => {
-    if (!confettiFired.current[key]) {
-      const buttonElement = btnRef.current;
-      if (buttonElement) {
-        const rect = buttonElement.getBoundingClientRect();
-        const x = (rect.left + rect.width / 2) / window.innerWidth;
-        const y = (rect.top + rect.height / 2) / window.innerHeight;
-        confetti({
-          particleCount: 100,
-          spread: 70,
-          origin: { x, y },
-          colors: ['#22c55e', '#3b82f6', '#64748b', '#ef4444', '#a855f7'],
-        });
-        confettiFired.current[key] = true;
-      }
+  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const clearTimer = () => {
+    if (intervalRef.current) {
+      clearInterval(intervalRef.current);
+      intervalRef.current = null;
     }
   };
 
-  // Update animation step
-  const updateAnimationStep = useCallback(() => {
-    const { currentStep, totalSteps } = animationState;
+  const reset = useCallback(() => {
+    clearTimer();
+    setIsRunning(false);
+    setCurrentStep(0);
+  }, []);
 
-    if (currentStep < totalSteps) {
-      if (animationSteps[currentStep]) {
-        const stepResult = animationSteps[currentStep].action();
-        setCurrentStatus(stepResult || `Executing step ${currentStep + 1}...`);
-        setAnimationState(prev => ({ ...prev, currentStep: prev.currentStep + 1 }));
-      } else {
-        console.error("Animation step not found:", currentStep);
-        setAnimationState(prev => ({ ...prev, isRunning: false }));
-      }
-    } else {
-      if (animationState.isRunning) {
-        setAnimationState(prev => ({ ...prev, isRunning: false, isPaused: false }));
-      }
-    }
-  }, [animationState, animationSteps]);
+  const stepForward = useCallback(() => {
+    setCurrentStep(prev => Math.min(prev + 1, LAST_STEP));
+  }, []);
 
-  // Control handlers
   const handlePlay = useCallback(() => {
-    triggerConfetti(playBtnRef, 'play');
-    if (animationState.currentStep >= animationState.totalSteps) {
-      resetSimulation();
-      setTimeout(() => {
-        setAnimationState(prev => ({ ...prev, isRunning: true, isPaused: false }));
-        updateAnimationStep();
-      }, 100);
-    } else {
-      setAnimationState(prev => ({ ...prev, isRunning: true, isPaused: false }));
-      updateAnimationStep();
-    }
-  }, [animationState.currentStep, animationState.totalSteps, resetSimulation, updateAnimationStep]);
+    if (currentStep >= LAST_STEP) setCurrentStep(0);
+    setIsRunning(true);
+  }, [currentStep]);
 
   const handlePause = useCallback(() => {
-    setAnimationState(prev => ({ ...prev, isRunning: false, isPaused: true }));
+    setIsRunning(false);
+    clearTimer();
   }, []);
 
   const handleStep = useCallback(() => {
-    triggerConfetti(stepBtnRef, 'step');
-    if (!animationState.isRunning && animationState.currentStep < animationState.totalSteps) {
-      setAnimationState(prev => ({ ...prev, isPaused: true }));
-      updateAnimationStep();
+    if (!isRunning && currentStep < LAST_STEP) stepForward();
+  }, [isRunning, currentStep, stepForward]);
+
+  useEffect(() => {
+    if (isRunning && currentStep < LAST_STEP) {
+      clearTimer();
+      intervalRef.current = setInterval(stepForward, 1000 / speed);
+    } else {
+      clearTimer();
+      if (isRunning && currentStep >= LAST_STEP) setIsRunning(false);
     }
-  }, [animationState.isRunning, animationState.currentStep, animationState.totalSteps, updateAnimationStep]);
+    return clearTimer;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isRunning, speed, currentStep]);
 
-  const handleReset = useCallback(() => {
-    triggerConfetti(resetBtnRef, 'reset');
-    resetSimulation();
-  }, [resetSimulation]);
+  const { db, t1, t2, caption } = STEPS[currentStep];
 
-  const handleSpeedChange = useCallback((event: React.ChangeEvent<HTMLInputElement>) => {
-    setAnimationState(prev => ({ ...prev, speed: parseFloat(event.target.value) }));
-  }, []);
+  const displayValue = db.uncommittedValue
+    ? `${db.committedValue} → ${db.uncommittedValue} (uncommitted, ${db.writerTx})`
+    : db.committedValue;
 
-  // Timeline visualization component
-  const TimelineVisualization = () => {
-    const timelineSteps = animationSteps.length;
-    const currentStep = animationState.currentStep;
-    const [showLegend, setShowLegend] = useState(true);
-    
-    // Hide legend after 5 seconds
-    useEffect(() => {
-      const timer = setTimeout(() => {
-        setShowLegend(false);
-      }, 5000);
-      return () => clearTimeout(timer);
-    }, []);
+  const playLabel = currentStep >= LAST_STEP ? 'Replay' : isRunning ? 'Playing…' : 'Play';
+  const stepLabel = currentStep === 0 ? 'start' : `step ${currentStep}/${EVENTS.length}`;
 
-    // Generate timeline events based on animation steps
-    const events = [
-      { step: 0, tx: null, action: "Initial State", position: 0 },
-      { step: 1, tx: "T1", action: "Read", position: 1 },
-      { step: 2, tx: "T2", action: "Begin Write", position: 2 },
-      { step: 3, tx: "T2", action: "Write (Uncommitted)", position: 3 },
-      { step: 4, tx: "T1", action: "Dirty Read", position: 4, highlight: true },
-      { step: 5, tx: "T2", action: "Commit", position: 5 },
-      { step: 6, tx: "T1", action: "Commit", position: 6 },
-      { step: 7, tx: null, action: "Final State", position: 7 },
-    ];
+  // The window during which 5000 exists but is not committed. It grows with the
+  // schedule rather than being drawn to its full future extent — at step 4 the
+  // abort has not happened yet and the diagram must not telegraph it — and then
+  // disappears entirely at the abort, which is the point of the whole graphic.
+  const windowLive = currentStep >= WRITE_STEP && currentStep < ABORT_STEP;
+  const windowEnd = Math.min(currentStep - 1, ABORT_EVENT);
 
-    return (
-      <div className="w-full mt-2 mb-6 px-6 py-4 bg-gray-800/90 backdrop-blur-sm rounded-lg shadow-md border border-gray-700">
-        <h3 className="text-xl font-bold text-white mb-4 pb-2 border-b border-gray-600/50">Transaction Timeline</h3>
-        
-        {/* Timeline legend - Moved outside and above the timeline */}
-        <div className={`flex flex-wrap justify-center items-center gap-4 mb-4 text-xs text-white/90 transition-all duration-300 
-          ${showLegend ? 'opacity-100 -translate-y-0' : 'opacity-0 translate-y-2'}`}>
-          <div className="flex items-center gap-2 px-2 py-1 rounded-md bg-gray-800/30 border border-gray-700/30">
-            <div className="w-2.5 h-2.5 rounded-full bg-cyan-500 shadow-[0_0_6px_0_rgba(34,211,238,0.4)]"></div>
-            <span>T1 Events</span>
-          </div>
-          <div className="flex items-center gap-2 px-2 py-1 rounded-md bg-gray-800/30 border border-gray-700/30">
-            <div className="w-2.5 h-2.5 rounded-full bg-orange-500 shadow-[0_0_6px_0_rgba(249,115,22,0.4)]"></div>
-            <span>T2 Events</span>
-          </div>
-          <div className="flex items-center gap-2 px-2 py-1 rounded-md bg-gray-800/30 border border-gray-700/30">
-            <div className="w-2.5 h-2.5 rounded-full bg-yellow-500 shadow-[0_0_6px_0_rgba(234,179,8,0.4)]"></div>
-            <span>Dirty Read</span>
-          </div>
-          <div className="flex items-center gap-2 px-2 py-1 rounded-md bg-gray-800/30 border border-gray-700/30">
-            <div className="w-2.5 h-2.5 rounded-full bg-indigo-500 shadow-[0_0_6px_0_rgba(99,102,241,0.4)]"></div>
-            <span>System Events</span>
-          </div>
-          <div className="flex items-center gap-2 px-2 py-1 rounded-md bg-gray-800/30 border border-gray-700/30">
-            <div className="w-2.5 h-2.5 rounded-full bg-white ring-1 ring-white/30"></div>
-            <span>Current Step</span>
-          </div>
-        </div>
+  return (
+    <div className="not-prose w-full my-6 text-sm border border-gray-300 dark:border-gray-700 rounded-md overflow-hidden">
+      {/* Header: current db state, the one number that matters */}
+      <div className="flex items-baseline justify-between gap-3 px-3 py-2 border-b border-gray-300 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/60">
+        <span className="font-mono text-xs uppercase tracking-wide text-gray-500 dark:text-gray-400">
+          Dirty read · {stepLabel}
+        </span>
+        <span className="font-mono text-xs text-gray-700 dark:text-gray-300 truncate">
+          {DB_KEY}: <span className={db.uncommittedValue ? 'text-amber-600 dark:text-amber-400' : 'text-gray-900 dark:text-gray-100'}>{displayValue}</span>
+        </span>
+      </div>
 
-        <div 
-          className="relative h-52 bg-gray-900/50 backdrop-blur rounded-xl border border-gray-700/50 overflow-hidden px-8 py-6 mx-4 my-2 group"
-          onMouseEnter={() => setShowLegend(true)}
-          onMouseLeave={() => setShowLegend(false)}
-        >
-          {/* Timeline base line */}
-          <div className="absolute top-1/2 left-16 right-16 h-[2px] bg-gray-700/50 rounded-full"></div>
-          
-          {/* T1 and T2 swim lanes */}
-          <div className="absolute top-1/3 left-16 right-16 h-[2px] bg-gray-700/30"></div>
-          <div className="absolute top-2/3 left-16 right-16 h-[2px] bg-gray-700/30"></div>
-          
-          {/* T1 and T2 progress fills */}
-          {(() => {
-            const t1Events = events.filter(e => e.tx === 'T1');
-            const t2Events = events.filter(e => e.tx === 'T2');
-            
-            const getProgressWidth = (events: typeof t1Events) => {
-              for (let i = events.length - 1; i >= 0; i--) {
-                if (events[i].step < currentStep) {
-                  const position = events[i].position;
-                  return `${(position / (timelineSteps - 1)) * 100}%`;
-                }
-              }
-              return '0%';
-            };
+      {/* Timeline: two lanes, one per transaction, events directly labeled */}
+      <div className="px-4 pt-4 pb-3 border-b border-gray-200 dark:border-gray-800">
+        <div className="relative h-24">
+          {/* lane rules */}
+          <div className="absolute h-px bg-gray-300 dark:bg-gray-700" style={{ left: LANE_LEFT, right: LANE_RIGHT, top: '25%' }} />
+          <div className="absolute h-px bg-gray-300 dark:bg-gray-700" style={{ left: LANE_LEFT, right: LANE_RIGHT, top: '75%' }} />
+          {/* lane labels */}
+          <span className={`absolute left-0 text-xs font-semibold ${actorColor('T1')}`} style={{ top: '25%', transform: 'translateY(-50%)' }}>T1</span>
+          <span className={`absolute left-0 text-xs font-semibold ${actorColor('T2')}`} style={{ top: '75%', transform: 'translateY(-50%)' }}>T2</span>
+
+          {/* the uncommitted-write window on T1's lane — gone the moment T1 aborts */}
+          {windowLive && (
+            <div
+              className="absolute h-0.5 bg-amber-400/80 dark:bg-amber-500/70 transition-all duration-150"
+              style={{
+                left: posAt(fracOf(WRITE_EVENT)),
+                width: spanOf(fracOf(windowEnd) - fracOf(WRITE_EVENT)),
+                top: '25%',
+                transform: 'translateY(-50%)',
+              }}
+            />
+          )}
+
+          {EVENTS.map((step, i) => {
+            const stepIndex = i + 1; // === the step number shown in the post's prose
+            const f = fracOf(i);
+            const left = posAt(f);
+            const top = step.actor === 'T1' ? '25%' : '75%';
+            const done = stepIndex < currentStep;
+            const isCurrent = stepIndex === currentStep;
+            const color = step.anomaly ? 'amber' : step.actor === 'T1' ? 'cyan' : 'orange';
+            const dotColorClass = done || isCurrent
+              ? color === 'amber'
+                ? 'bg-amber-500 border-amber-500'
+                : color === 'cyan'
+                ? 'bg-cyan-600 border-cyan-600 dark:bg-cyan-400 dark:border-cyan-400'
+                : 'bg-orange-600 border-orange-600 dark:bg-orange-400 dark:border-orange-400'
+              : 'bg-white dark:bg-gray-900 border-gray-300 dark:border-gray-600';
+            const labelColorClass = step.anomaly
+              ? 'text-amber-700 dark:text-amber-400 font-semibold'
+              : actorColor(step.actor);
+
+            // First and last labels anchor to their inner edge so they cannot be
+            // clipped by the card's overflow-hidden; the rest stay centered.
+            const labelX = i === 0 ? '0' : i === LAST_EVENT ? '-100%' : '-50%';
+            const labelStyle: React.CSSProperties = step.actor === 'T1'
+              ? { left, top: 'calc(25% - 10px)', transform: `translate(${labelX}, -100%)` }
+              : { left, top: 'calc(75% + 10px)', transform: `translate(${labelX}, 0)` };
 
             return (
-              <>
-                {/* T1 Progress */}
-                <div 
-                  className="absolute top-1/3 left-16 h-[2px] bg-cyan-500/50 backdrop-blur transition-all duration-300 shadow-[0_0_8px_0_rgba(34,211,238,0.4)]"
-                  style={{ width: getProgressWidth(t1Events) }}
+              <React.Fragment key={stepIndex}>
+                <span
+                  className={`absolute whitespace-nowrap text-[11px] leading-none ${labelColorClass}`}
+                  style={labelStyle}
+                >
+                  {step.label}
+                </span>
+                <div
+                  className={`absolute w-2.5 h-2.5 rounded-full border transition-colors duration-150 ${dotColorClass} ${isCurrent ? 'ring-2 ring-offset-1 ring-offset-white dark:ring-offset-gray-900 ring-gray-400 dark:ring-gray-500' : ''}`}
+                  style={{ left, top, transform: 'translate(-50%, -50%)' }}
                 />
-                {/* T2 Progress */}
-                <div 
-                  className="absolute top-2/3 left-16 h-[2px] bg-orange-500/50 backdrop-blur transition-all duration-300 shadow-[0_0_8px_0_rgba(249,115,22,0.4)]"
-                  style={{ width: getProgressWidth(t2Events) }}
-                />
-              </>
-            );
-          })()}
-
-          {/* Transaction labels */}
-          <div className="absolute top-1/3 left-6 -translate-y-1/2 text-sm font-medium text-cyan-400/90 px-2 py-1 rounded-md bg-cyan-950/30 border border-cyan-500/20 shadow-sm">T1</div>
-          <div className="absolute top-2/3 left-6 -translate-y-1/2 text-sm font-medium text-orange-400/90 px-2 py-1 rounded-md bg-orange-950/30 border border-orange-500/20 shadow-sm">T2</div>
-
-          {/* Event markers */}
-          {events.map((event, index) => {
-            const leftMargin = 16;
-            const rightMargin = 16;
-            const usableWidth = 100 - leftMargin - rightMargin;
-            const position = `${leftMargin + (event.position / (timelineSteps)) * usableWidth}%`;
-            
-            const isActive = currentStep > event.step;
-            const isCurrent = currentStep === event.step;
-            
-            let top = '50%';
-            if (event.tx === 'T1') top = '33.333%';
-            if (event.tx === 'T2') top = '66.667%';
-            
-            let bgColor = 'bg-gray-500';
-            let glowColor = '';
-            let textColor = 'text-white';
-            
-            if (event.tx === 'T1') {
-              bgColor = isActive ? 'bg-cyan-500' : 'bg-cyan-800/50';
-              glowColor = 'shadow-[0_0_8px_0_rgba(34,211,238,0.4)]';
-              if (event.highlight) {
-                bgColor = isActive ? 'bg-yellow-500' : 'bg-yellow-800/50';
-                glowColor = 'shadow-[0_0_8px_0_rgba(234,179,8,0.4)]';
-              }
-            } else if (event.tx === 'T2') {
-              bgColor = isActive ? 'bg-orange-500' : 'bg-orange-800/50';
-              glowColor = 'shadow-[0_0_8px_0_rgba(249,115,22,0.4)]';
-            } else {
-              bgColor = isActive ? 'bg-indigo-500' : 'bg-indigo-800/50';
-              glowColor = 'shadow-[0_0_8px_0_rgba(99,102,241,0.4)]';
-            }
-            
-            if (isCurrent) {
-              bgColor = bgColor.replace('500', '400').replace('800', '600');
-            }
-            
-            return (
-              <div key={index} 
-                className={`absolute transform -translate-x-1/2 -translate-y-1/2 flex flex-col items-center`}
-                style={{ left: position, top }}>
-                {/* Event marker */}
-                <div className={`w-4 h-4 rounded-full ${bgColor} ${glowColor} ${isCurrent ? 'ring-2 ring-white/30 scale-125' : ''} shadow-md flex items-center justify-center backdrop-blur-sm transition-all duration-300`}>
-                  {isCurrent && <div className="w-2 h-2 rounded-full bg-white animate-pulse"></div>}
-                </div>
-                
-                {/* Event label */}
-                <div className={`absolute whitespace-nowrap text-xs font-medium ${textColor} px-2.5 py-1.5 rounded-lg 
-                  ${top === '33.333%' ? 'bottom-7' : 'top-7'} 
-                  ${bgColor.replace('bg-', 'bg-')}/10 backdrop-blur-sm 
-                  border border-gray-700/30 shadow-lg 
-                  ${isCurrent ? 'font-bold scale-105' : ''} 
-                  transition-all duration-300`}>
-                  {event.action}
-                </div>
-                
-                {/* Vertical connector line */}
-                {event.tx && (
-                  <div className={`absolute h-16 w-[1px] ${bgColor.replace('bg-', 'bg-')}/30 backdrop-blur-sm`}
-                    style={{ top: top === '33.333%' ? '0%' : '-100%' }}></div>
-                )}
-              </div>
+              </React.Fragment>
             );
           })}
         </div>
       </div>
-    );
-  };
 
-  // Database State Visualization component
-  const DatabaseStateVisualization = () => {
-    const { dbData, transaction1, transaction2 } = systemState;
-    const _currentStep = animationState.currentStep;
-    
-    // Determine transaction states
-    const t1State = transaction1.status;
-    const t2State = transaction2.status;
-    const isDirtyRead = transaction1.isDirtyRead;
-    
-    return (
-      <div className="w-full mt-2 mb-6 px-6 py-4 bg-gray-800/90 backdrop-blur-sm rounded-lg shadow-md border border-gray-700">
-        {/* Table visualization always on top */}
-        <div className="flex justify-center mb-8">
-          <div className="relative bg-gray-900 rounded-lg border border-gray-600 p-6 w-full max-w-md shadow-lg">
-            <div className="absolute -top-3 left-1/2 transform -translate-x-1/2 bg-blue-600 text-white px-3 py-1 rounded-md text-sm font-bold">
-              Database
-            </div>
-            
-            {/* Table visualization */}
-            <table className="w-full text-white border-collapse">
-              <thead>
-                <tr>
-                  <th className="border-b border-gray-700 py-2 text-left w-1/3">Key</th>
-                  <th className="border-b border-gray-700 py-2 text-left w-2/3">Value</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td className="py-2 font-mono">{dbData.key}</td>
-                  <td className="py-2 font-mono flex items-center gap-2">
-                    <span className="text-blue-400 whitespace-nowrap">{dbData.committedValue}</span>
-                    <span className="text-xs text-blue-300 whitespace-nowrap">(committed)</span>
-                  </td>
-                </tr>
-                {dbData.uncommittedValue && (
-                  <tr className="bg-red-900/20">
-                    <td className="py-2 font-mono">{dbData.key}</td>
-                    <td className="py-2 font-mono flex items-center gap-2">
-                      <span className="text-red-400 whitespace-nowrap">{dbData.uncommittedValue}</span>
-                      <span className="text-xs text-red-300 whitespace-nowrap">(uncommitted by {dbData.writerTx})</span>
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-        {/* Status Display Area */}
-        <div className="w-full max-w-4xl mb-4 p-4 bg-gray-800/90 backdrop-blur-sm rounded-lg shadow-md text-center border border-gray-700 mx-auto">
-          <p className="font-medium text-white text-lg leading-tight">
-            <span className="font-bold text-indigo-300">Status:</span> {currentStatus}
-            <span className="ml-6 text-gray-300 text-base">(Step: {animationState.currentStep}/{animationState.totalSteps})</span>
-          </p>
-        </div>
-        {/* Transactions state */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          {/* Transaction 1 */}
-          <div className={`relative bg-gray-900 rounded-lg border ${isDirtyRead ? 'border-yellow-500' : 'border-gray-600'} p-4 shadow-lg`}>
-            <div className={`absolute -top-3 left-4 ${isDirtyRead ? 'bg-yellow-500' : 'bg-cyan-600'} text-white px-3 py-1 rounded-md text-sm font-bold`}>
-              Transaction 1
-            </div>
-            
-            <div className="mt-3">
-              <div className="flex justify-between mb-2">
-                <span className="text-gray-400">Status:</span>
-                <span className={`font-medium ${getStatusColor(t1State)}`}>{formatStatus(t1State)}</span>
+      {/* Two transaction panels, split by a single hairline */}
+      <div className="grid grid-cols-2 gap-px bg-gray-200 dark:bg-gray-800 border-b border-gray-200 dark:border-gray-800">
+        {([['T1', t1], ['T2', t2]] as const).map(([name, tx]) => (
+          <div
+            key={name}
+            className={`bg-white dark:bg-gray-900 px-3 py-2 ${tx.isDirtyRead ? 'border-l-2 border-amber-500' : ''}`}
+          >
+            <div className={`text-xs font-semibold mb-1 ${actorColor(name)}`}>{name}</div>
+            <dl className="font-mono text-xs space-y-0.5">
+              <div className="flex justify-between gap-3">
+                <dt className="text-gray-400 dark:text-gray-500">status</dt>
+                <dd className={tx.isDirtyRead ? 'text-amber-700 dark:text-amber-400 font-semibold' : 'text-gray-800 dark:text-gray-200'}>
+                  {statusLabel[tx.status]}
+                </dd>
               </div>
-              
-              {transaction1.lastReadValue && (
-                <div className="flex justify-between">
-                  <span className="text-gray-400">Last Read:</span>
-                  <span className={`font-mono ${isDirtyRead ? 'text-yellow-400' : 'text-white'}`}>
-                    '{transaction1.lastReadValue}'
-                    {isDirtyRead && <span className="ml-1 text-xs text-yellow-300">(dirty!)</span>}
-                  </span>
-                </div>
-              )}
-              
-              {/* Visual indicator for dirty read */}
-              {isDirtyRead && (
-                <div className="mt-3 p-2 bg-yellow-900/30 border border-yellow-800 rounded text-yellow-300 text-sm">
-                  <span className="font-bold">⚠️ Dirty Read:</span> Reading uncommitted data from T2
-                </div>
-              )}
-            </div>
-          </div>
-          
-          {/* Transaction 2 */}
-          <div className="relative bg-gray-900 rounded-lg border border-gray-600 p-4 shadow-lg">
-            <div className="absolute -top-3 left-4 bg-orange-600 text-white px-3 py-1 rounded-md text-sm font-bold">
-              Transaction 2
-            </div>
-            
-            <div className="mt-3">
-              <div className="flex justify-between mb-2">
-                <span className="text-gray-400">Status:</span>
-                <span className={`font-medium ${getStatusColor(t2State)}`}>{formatStatus(t2State)}</span>
+              <div className="flex justify-between gap-3">
+                <dt className="text-gray-400 dark:text-gray-500">read</dt>
+                <dd className="text-gray-800 dark:text-gray-200 truncate">
+                  {tx.lastReadValue === null ? (
+                    '—'
+                  ) : tx.readVanished ? (
+                    <span className="text-amber-700 dark:text-amber-400 font-semibold">
+                      <s>{tx.lastReadValue}</s> · never existed
+                    </span>
+                  ) : (
+                    tx.lastReadValue
+                  )}
+                </dd>
               </div>
-              
-              {dbData.writerTx === 'T2' && (
-                <div className="flex justify-between">
-                  <span className="text-gray-400">Writing:</span>
-                  <span className="font-mono text-orange-400">'{dbData.uncommittedValue}'</span>
-                </div>
-              )}
-              
-              {/* Visual indicator for transaction holding uncommitted write */}
-              {t2State === 'holding_uncommitted_write' && (
-                <div className="mt-3 p-2 bg-orange-900/30 border border-orange-800 rounded text-orange-300 text-sm">
-                  <span className="font-bold">🔒 Lock:</span> Holding write lock on '{dbData.key}'
-                </div>
-              )}
-            </div>
+            </dl>
           </div>
-        </div>
+        ))}
       </div>
-    );
-  };
 
-  // Helper functions for formatting
-  const formatStatus = (status: string): string => {
-    switch (status) {
-      case 'idle': return 'Idle';
-      case 'reading': return 'Reading';
-      case 'writing': return 'Writing';
-      case 'holding_read': return 'Holding Read';
-      case 'holding_uncommitted_write': return 'Holding Uncommitted Write';
-      case 'committed': return 'Committed';
-      case 'error_dirty_read': return 'DIRTY READ ERROR';
-      default: return status;
-    }
-  };
-
-  const getStatusColor = (status: string): string => {
-    switch (status) {
-      case 'idle': return 'text-gray-300';
-      case 'reading': 
-      case 'holding_read': return 'text-cyan-400';
-      case 'writing':
-      case 'holding_uncommitted_write': return 'text-orange-400';
-      case 'committed': return 'text-green-400';
-      case 'error_dirty_read': return 'text-yellow-400';
-      default: return 'text-white';
-    }
-  };
-
-  // Render method
-  return (
-    <div className="flex flex-col items-center p-4 min-h-screen bg-gradient-to-br from-gray-800 to-indigo-900 font-sans">
-      <h2 className="text-3xl font-bold mb-5 text-white shadow-sm px-4 py-1 rounded bg-black/30">
-        Concurrency Issue: Dirty Read Visualization
-      </h2>
-
-      {/* Database State Visualization (table on top) */}
-      <div className="w-full max-w-4xl">
-        <DatabaseStateVisualization />
+      {/* Caption: narrative for the current step */}
+      <div
+        aria-live="polite"
+        className="px-4 py-2 text-xs text-gray-600 dark:text-gray-300 border-b border-gray-200 dark:border-gray-800 min-h-[2.25rem] flex items-center"
+      >
+        {caption}
       </div>
-      
-      {/* Timeline Visualization */}
-      <div className="w-full max-w-4xl">
-        <TimelineVisualization />
-      </div>
-      
-      {/* Controls Area - move to bottom and arrange horizontally */}
-      <div className="w-full max-w-4xl flex flex-wrap justify-center items-center gap-3 mt-4 p-3 bg-gray-800/90 backdrop-blur-sm rounded-lg shadow-md border border-gray-700 sticky bottom-0 z-50">
-        {/* Buttons */}
-        <button 
-          ref={playBtnRef}
-          onClick={handlePlay} 
-          disabled={animationState.isRunning && !animationState.isPaused} 
-          className="px-5 py-2 text-base bg-blue-600 text-white font-semibold rounded-md shadow hover:bg-blue-700 disabled:bg-gray-400 disabled:cursor-not-allowed transition-all duration-150 ease-in-out relative overflow-visible"
+
+      {/* Controls: text-weight buttons, no chrome */}
+      <div className="flex flex-wrap items-center gap-4 px-3 py-2 text-xs text-gray-600 dark:text-gray-300">
+        <button
+          onClick={handlePlay}
+          disabled={isRunning}
+          className="underline decoration-dotted underline-offset-2 hover:text-blue-600 dark:hover:text-blue-400 disabled:no-underline disabled:text-gray-400 disabled:dark:text-gray-600"
         >
-          {animationState.currentStep >= animationState.totalSteps ? 'Replay' : (animationState.isPaused ? 'Resume' : 'Play')}
+          {playLabel}
         </button>
-        <button 
-          onClick={handlePause} 
-          disabled={!animationState.isRunning || animationState.isPaused} 
-          className="px-5 py-2 text-base bg-yellow-500 text-white font-semibold rounded-md shadow hover:bg-yellow-600 disabled:bg-gray-400 disabled:cursor-not-allowed transition-all duration-150 ease-in-out"
+        <button
+          onClick={handlePause}
+          disabled={!isRunning}
+          className="underline decoration-dotted underline-offset-2 hover:text-blue-600 dark:hover:text-blue-400 disabled:no-underline disabled:text-gray-400 disabled:dark:text-gray-600"
         >
           Pause
         </button>
-        <button 
-          ref={stepBtnRef}
-          onClick={handleStep} 
-          disabled={animationState.isRunning || animationState.currentStep >= animationState.totalSteps} 
-          className="px-5 py-2 text-base bg-green-500 text-white font-semibold rounded-md shadow hover:bg-green-600 disabled:bg-gray-400 disabled:cursor-not-allowed transition-all duration-150 ease-in-out relative overflow-visible"
+        <button
+          onClick={handleStep}
+          disabled={isRunning || currentStep >= LAST_STEP}
+          className="underline decoration-dotted underline-offset-2 hover:text-blue-600 dark:hover:text-blue-400 disabled:no-underline disabled:text-gray-400 disabled:dark:text-gray-600"
         >
-          Step Forward
+          Step
         </button>
-        <button 
-          ref={resetBtnRef}
-          onClick={handleReset} 
-          className="px-5 py-2 text-base bg-red-500 text-white font-semibold rounded-md shadow hover:bg-red-600 transition-all duration-150 ease-in-out relative overflow-visible"
-        >
+        <button onClick={reset} className="underline decoration-dotted underline-offset-2 hover:text-blue-600 dark:hover:text-blue-400">
           Reset
         </button>
-        {/* Speed Control */}
-        <div className="flex items-center gap-2 ml-4 p-2 bg-gray-700 rounded border border-gray-600">
-          <label htmlFor="speedControl" className="text-sm font-medium text-white whitespace-nowrap">Anim Speed:</label>
-          <input 
-            type="range" 
-            id="speedControl" 
-            min="0.2" 
-            max="5" 
-            step="0.1" 
-            value={animationState.speed} 
-            onChange={handleSpeedChange} 
-            className="w-24 h-2 bg-gray-600 rounded-lg appearance-none cursor-pointer accent-blue-500"
+        <span className="ml-auto flex items-center gap-2 text-gray-400 dark:text-gray-500">
+          <label htmlFor="drt-speed">speed</label>
+          <input
+            id="drt-speed"
+            type="range"
+            min="0.2"
+            max="5"
+            step="0.1"
+            value={speed}
+            onChange={e => setSpeed(parseFloat(e.target.value))}
+            className="w-16 accent-gray-500 dark:accent-gray-400"
           />
-          <span className="text-sm font-medium text-white w-8 text-right">{animationState.speed.toFixed(1)}x</span>
-        </div>
+          <span className="tabular-nums w-8 text-right">{speed.toFixed(1)}×</span>
+        </span>
       </div>
     </div>
   );
