@@ -1,0 +1,1 @@
+"use strict";(self.webpackChunkbytevault=self.webpackChunkbytevault||[]).push([["9261"],{6401(e){e.exports=JSON.parse('{"title":"Recent notes","items":[{"title":"Why a new language when Solid already has a compiler?","permalink":"/byte_vault/daily/why-a-reactive-language","unlisted":false,"date":"2026-11-14T18:30:00.000Z"}]}')}}]);
