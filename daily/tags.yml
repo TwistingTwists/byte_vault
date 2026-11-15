@@ -1,0 +1,34 @@
+til:
+  label: TIL
+  permalink: /til
+  description: Something I learned today.
+
+link:
+  label: Link
+  permalink: /link
+  description: Someone else's writing, with a note on why it matters.
+
+note:
+  label: Note
+  permalink: /note
+  description: A thought in progress, not yet a post.
+
+rust:
+  label: Rust
+  permalink: /rust
+  description: Rust lang
+
+databases:
+  label: Databases
+  permalink: /databases
+  description: Storage engines, transactions, query planners.
+
+elixir:
+  label: Elixir
+  permalink: /elixir
+  description: Elixir, BEAM, OTP.
+
+tooling:
+  label: Tooling
+  permalink: /tooling
+  description: Editors, shells, CLIs, build systems.

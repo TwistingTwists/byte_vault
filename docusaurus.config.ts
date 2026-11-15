@@ -49,6 +49,38 @@ const config: Config = {
   plugins: [
     process.env.RSDOCTOR === "true" && ["rsdoctor", {}],
     "./src/plugins/tailwind-plugin.js",
+    // Daily notes: short, dated, link-blog style entries. A second blog
+    // instance rather than a tag on the main blog, so it keeps its own feed,
+    // its own pagination and its own tag namespace — subscribing to one does
+    // not sign you up for the other.
+    [
+      "@docusaurus/plugin-content-blog",
+      {
+        id: "daily",
+        path: "daily",
+        routeBasePath: "daily",
+        blogTitle: "Daily notes",
+        blogDescription:
+          "Short dated notes: things learned, links worth keeping, thoughts not yet a post.",
+        blogSidebarTitle: "Recent notes",
+        blogSidebarCount: 30,
+        authorsMapPath: "authors.yml",
+        tags: "tags.yml",
+        showReadingTime: false,
+        postsPerPage: 20,
+        remarkPlugins: [remarkGfm],
+        onInlineTags: "warn",
+        onInlineAuthors: "warn",
+        // Daily notes are short by design and meant to be read whole on the
+        // index page, so a <!-- truncate --> marker is not expected.
+        onUntruncatedBlogPosts: "ignore",
+        feedOptions: {
+          type: ["rss", "atom"],
+          title: "Byte Vault — daily notes",
+          xslt: true,
+        },
+      },
+    ],
   ],
   presets: [
     [
@@ -138,6 +170,7 @@ const config: Config = {
         //   label: 'Tutorial',
         // },
         { to: "/", label: "Blog", position: "left" },
+        { to: "/daily", label: "Daily", position: "left" },
         { to: "/projects", label: "Projects", position: "left" },
         // { to: "/blog", label: "Blog", position: "left" },
         {
@@ -183,6 +216,10 @@ const config: Config = {
             {
               label: "Blog",
               to: "/",
+            },
+            {
+              label: "Daily notes",
+              to: "/daily",
             },
             {
               label: "GitHub",
