@@ -208,6 +208,176 @@ body {
   }
 }
 
+.daily-notes-page .container.margin-vert--lg {
+  width: 100%;
+  max-width: 47rem;
+  padding-inline: 1.5rem;
+  margin-block: 3.5rem !important;
+}
+
+.daily-notes-page main.col {
+  flex: 1;
+  max-width: 100%;
+  min-width: 0;
+  margin-inline: 0;
+}
+
+.reading-layout--daily,
+.blog-post-page .reading-layout--daily {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.daily-notes-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 1.5rem;
+  padding-bottom: 1.75rem;
+  margin-bottom: 2rem;
+  border-bottom: 1px solid var(--ifm-color-emphasis-200);
+}
+
+.daily-notes-heading h1 {
+  margin-bottom: 0.4rem;
+  font-size: 1.75rem;
+  letter-spacing: -0.025em;
+}
+
+.daily-notes-heading p {
+  margin: 0;
+  color: var(--ifm-color-emphasis-700);
+  font-size: 0.95rem;
+}
+
+.daily-notes-heading > a {
+  color: var(--ifm-color-emphasis-700);
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+.reading-card--daily,
+[data-theme='dark'] .reading-card--daily {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.reading-card--daily > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 0.6rem;
+  margin-bottom: 1rem;
+}
+
+.reading-card--daily > header :is(h1, h2) {
+  flex-basis: 100%;
+  margin-bottom: 0.55rem;
+  font-size: 1.5rem;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+
+.reading-card--daily > header h1 {
+  font-size: clamp(1.6rem, 4vw, 2rem);
+}
+
+.reading-card--daily > header > div {
+  margin-block: 0 !important;
+  color: var(--ifm-color-emphasis-700);
+  font-size: 0.8rem;
+}
+
+.reading-card--daily > header > div + div::before {
+  content: '·';
+  margin-right: 0.6rem;
+}
+
+.reading-card--daily > .markdown {
+  font-size: 1.0625rem;
+  line-height: 1.75;
+}
+
+.reading-card--daily > .markdown p {
+  margin-bottom: 1rem;
+}
+
+.daily-note-footer,
+.daily-note-tags {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+}
+
+.daily-note-footer {
+  justify-content: space-between;
+  margin-top: 1.5rem;
+  padding-bottom: 2rem;
+  border-bottom: 1px solid var(--ifm-color-emphasis-200);
+  font-size: 0.85rem;
+}
+
+.daily-note-tags {
+  flex-wrap: wrap;
+}
+
+.daily-note-tags a {
+  color: var(--ifm-color-emphasis-700);
+}
+
+.reading-layout--daily .reading-back-link {
+  margin-left: 0;
+  font-size: 0.85rem !important;
+  text-decoration: none !important;
+}
+
+.daily-notes-page .footer {
+  --ifm-footer-background-color: transparent;
+  --ifm-footer-color: var(--ifm-color-emphasis-700);
+  --ifm-footer-link-color: var(--ifm-color-emphasis-700);
+  padding: 1.25rem;
+  border-top: 1px solid var(--ifm-color-emphasis-200);
+  font-size: 0.8rem;
+}
+
+.daily-notes-page .footer__title {
+  display: none;
+}
+
+.daily-notes-page .footer__links {
+  margin-bottom: 0.5rem;
+}
+
+.daily-notes-page .footer__items {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 1rem;
+}
+
+.daily-notes-page .footer__item {
+  margin: 0;
+}
+
+@media (max-width: 600px) {
+  .daily-notes-page .container.margin-vert--lg {
+    padding-inline: 1.25rem;
+    margin-block: 2rem !important;
+  }
+
+  .daily-notes-heading {
+    gap: 0.75rem;
+  }
+
+  .reading-card--daily > .markdown {
+    font-size: 1rem;
+  }
+}
+
 /* Elegant Admonitions (Alerts) */
 .alert {
   border: none;

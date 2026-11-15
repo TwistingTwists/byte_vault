@@ -9,13 +9,14 @@ import clsx from 'clsx';
 type Props = WrapperProps<typeof BlogPostItemType>;
 
 export default function BlogPostItemWrapper(props: Props): ReactNode {
-  const {isBlogPostPage} = useBlogPost();
+  const {isBlogPostPage, metadata} = useBlogPost();
+  const isDaily = metadata.source.startsWith('@site/daily/');
 
   return (
-    <div className="reading-layout">
+    <div className={clsx('reading-layout', {'reading-layout--daily': isDaily})}>
       {isBlogPostPage && (
         <Link
-          to="/"
+          to={isDaily ? '/daily' : '/'}
           className="reading-back-link"
           style={{
             display: 'inline-flex',
@@ -28,13 +29,14 @@ export default function BlogPostItemWrapper(props: Props): ReactNode {
             textUnderlineOffset: '4px',
           }}
         >
-          ← Back to all posts
+          {isDaily ? '← All daily notes' : '← Back to all posts'}
         </Link>
       )}
       <BlogPostItem
         {...props}
         className={clsx(props.className, 'reading-card', {
-          'reading-card--scrollable': isBlogPostPage,
+          'reading-card--scrollable': isBlogPostPage && !isDaily,
+          'reading-card--daily': isDaily,
         })}
       />
     </div>
