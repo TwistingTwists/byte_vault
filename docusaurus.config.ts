@@ -71,8 +71,8 @@ const config: Config = {
         remarkPlugins: [remarkGfm],
         onInlineTags: "warn",
         onInlineAuthors: "warn",
-        // Daily notes are short by design and meant to be read whole on the
-        // index page, so a <!-- truncate --> marker is not expected.
+        // Short notes can appear in full. Longer notes use <!-- truncate -->
+        // after the opening paragraphs to show a "Read more" link on lists.
         onUntruncatedBlogPosts: "ignore",
         feedOptions: {
           type: ["rss", "atom"],

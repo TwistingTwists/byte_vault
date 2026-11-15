@@ -6,7 +6,8 @@ tags: [til]
 ---
 
 <!--
-Copy this file to daily/YYYY-MM-DD-short-slug.md and delete this comment.
+Copy this file to daily/YYYY-MM-DD-short-slug.md, set the title and date,
+and delete this comment. Publish a note each day. There is no minimum length.
 
 Rules of the format (steal freely, break deliberately):
   - One idea per entry. If it needs two, write two entries.
@@ -17,10 +18,16 @@ Rules of the format (steal freely, break deliberately):
   - Say where it came from. Link the doc, the issue, the source file.
   - Wrong is fine. Date-stamped notes are allowed to age badly; that is
     what the date is for.
-  - Do not truncate. These are meant to be read whole on the index page.
+  - For longer notes, put the opening paragraphs above the truncate marker.
+    Readers can follow "Read more" to the full note. For short notes, remove
+    the marker and the placeholder below it.
 
-Several entries on the same day are normal — that is the point. Use
+Several entries on the same day are welcome. Use
 YYYY-MM-DD-a-slug, YYYY-MM-DD-another-slug; the slug keeps the URLs unique.
 -->
 
-Body goes here. Two or three paragraphs is a long one.
+Write the finding here. These opening paragraphs appear on the daily index.
+
+<!-- truncate -->
+
+Add the details, code, and sources here. These appear on the full note page.

@@ -10,6 +10,8 @@ Solid already has a compiler. It compiles JSX and can reject some invalid progra
 
 Yet there is a new experiment, [ReactiveScript](https://github.com/solidjs/reactivescript), that models reactive state more explicitly so the compiler can enforce stricter rules around writes, ownership, and failures.
 
+<!-- truncate -->
+
 Why a new language? Clankers are a different kind of intelligence. Like calculators, they do some things well and struggle with others. Remembering a rule from a paragraph is different from getting an error every time you break it.
 
 ```text
