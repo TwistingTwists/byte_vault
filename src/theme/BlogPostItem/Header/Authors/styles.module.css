@@ -1,0 +1,11 @@
+.byline {
+  margin-block: 0.25rem 0.75rem;
+  color: var(--ifm-color-emphasis-600);
+  font-size: 0.8rem;
+  font-weight: 400;
+  line-height: 1.4;
+}
+
+.byline a {
+  color: inherit;
+}
