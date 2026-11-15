@@ -35,3 +35,5 @@ Oxc AST --> Solid compiler --> JavaScript
 The human gets explicit rules to read. The clanker gets rules it can compose and feedback when it gets them wrong.
 
 I think we'll see more languages built around a particular domain this way. Rust's ownership and borrow checking are a useful precedent: model the constraint in the language, then make the compiler check it.
+
+For the technical details, I wrote a [walkthrough of ReactiveScript's AST handoff to Solid](/reactivescript-solid-ast), with code and ASCII diagrams.
