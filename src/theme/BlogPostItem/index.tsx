@@ -4,6 +4,7 @@ import type BlogPostItemType from '@theme/BlogPostItem';
 import type {WrapperProps} from '@docusaurus/types';
 import {useBlogPost} from '@docusaurus/plugin-content-blog/client';
 import Link from '@docusaurus/Link';
+import clsx from 'clsx';
 
 type Props = WrapperProps<typeof BlogPostItemType>;
 
@@ -11,10 +12,11 @@ export default function BlogPostItemWrapper(props: Props): ReactNode {
   const {isBlogPostPage} = useBlogPost();
 
   return (
-    <>
+    <div className="reading-layout">
       {isBlogPostPage && (
         <Link
           to="/"
+          className="reading-back-link"
           style={{
             display: 'inline-flex',
             alignItems: 'center',
@@ -29,7 +31,12 @@ export default function BlogPostItemWrapper(props: Props): ReactNode {
           ← Back to all posts
         </Link>
       )}
-      <BlogPostItem {...props} />
-    </>
+      <BlogPostItem
+        {...props}
+        className={clsx(props.className, 'reading-card', {
+          'reading-card--scrollable': isBlogPostPage,
+        })}
+      />
+    </div>
   );
 }

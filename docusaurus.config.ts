@@ -6,6 +6,12 @@ import remarkGfm from "remark-gfm";
 // This runs in Node.js - Don't use client-side code here (browser APIs, JSX...)
 
 const config: Config = {
+  future: {
+    faster: true,
+    v4: {
+      removeLegacyPostBuildHeadAttribute: true,
+    },
+  },
   markdown:{
     mermaid: true,
     hooks: {

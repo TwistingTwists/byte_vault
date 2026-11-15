@@ -4,15 +4,18 @@
  * work well for content-centric websites.
  */
  
-@import "tailwindcss";
-@plugin "@tailwindcss/typography";
+@import url('https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap');
 
-@import url('https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700&family=Geist+Mono:wght@400;500&display=swap');
+/* Keep Docusaurus's base styles instead of loading Tailwind Preflight. */
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+@plugin "@tailwindcss/typography";
 
 @custom-variant dark (&:is([data-theme="dark"] *));
 
 @theme {
-  --font-sans: 'Geist', 'Inter', ui-sans-serif, system-ui, sans-serif;
+  --font-sans: 'Source Sans 3', ui-sans-serif, system-ui, sans-serif;
   --font-mono: 'Geist Mono', 'Fira Code', ui-monospace, SFMono-Regular, monospace;
 }
 
@@ -28,7 +31,7 @@
   --ifm-color-primary-lightest: #5eead4; /* teal-300 */
   
   --ifm-code-font-size: 90%;
-  --ifm-font-family-base: 'Geist', 'Inter', ui-sans-serif, system-ui, sans-serif;
+  --ifm-font-family-base: var(--font-sans);
   --ifm-font-family-monospace: 'Geist Mono', 'Fira Code', ui-monospace, SFMono-Regular, monospace;
   --ifm-heading-font-weight: 600;
 
@@ -68,33 +71,141 @@
 
 /* Base text styling adjustments */
 body {
+  letter-spacing: normal;
+}
+
+.reading-layout {
+  max-width: 44rem;
+  margin-inline: auto;
+}
+
+.blog-post-page .reading-layout {
+  max-width: clamp(44rem, 54vw, 64rem);
+}
+
+.reading-card {
+  padding: 2rem;
+  background: #fff;
+  border: 1px solid #e4e7ec;
+  border-radius: 14px;
+  box-shadow: 0 4px 20px rgb(15 23 42 / 4%);
+  scrollbar-width: thin;
+  scrollbar-color: #b5bdc9 transparent;
+}
+
+[data-theme='dark'] .reading-card {
+  background: #202630;
+  border-color: #323b48;
+  box-shadow: 0 4px 20px rgb(0 0 0 / 10%);
+  scrollbar-color: #596575 transparent;
+}
+
+.reading-back-link {
+  margin-left: 2rem;
+}
+
+.reading-card > header :is(h1, h2) {
+  margin: 0 0 1rem;
+  font-size: 2rem;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--ifm-heading-color);
+  letter-spacing: -0.015em;
+}
+
+.reading-card > header :is(h1, h2) a {
+  color: inherit;
+}
+
+.reading-card > header :is(h1, h2) a:hover {
+  color: var(--ifm-color-primary);
+}
+
+.reading-card > .markdown {
+  max-width: none;
+  margin-inline: 0;
+}
+
+@media (min-width: 997px) {
+  .reading-card--scrollable {
+    max-height: calc(100dvh - var(--ifm-navbar-height) - 8rem);
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+  }
+}
+
+@media (min-width: 1440px) {
+  .blog-post-page .container.margin-vert--lg {
+    width: calc(100% - 3rem);
+    max-width: 96rem;
+  }
+}
+
+.markdown {
+  max-width: 68ch;
+  margin-inline: auto;
+  font-size: 1.125rem;
   line-height: 1.75;
-  letter-spacing: -0.01em;
+  overflow-wrap: break-word;
 }
 
-h1, h2, h3, h4, h5, h6 {
-  letter-spacing: -0.025em;
-  margin-top: 2.5rem;
+.markdown p,
+.markdown ul,
+.markdown ol {
+  margin-block: 0 1.25em;
 }
 
-h1 { font-size: 2.25rem !important; font-weight: 700 !important; }
-h2 { font-size: 1.5rem !important; font-weight: 600 !important; }
-h3 { font-size: 1.25rem !important; font-weight: 600 !important; }
-
-.markdownContent {
-  /* Apply tailwind typography prose to the markdown content */
-  @apply prose prose-slate max-w-prose dark:prose-invert;
+.markdown li + li {
+  margin-top: 0.5em;
 }
 
-/* Specific overrides for markdown content */
-.markdownContent p {
-  margin-bottom: 1.5rem;
+.markdown :is(h1, h2, h3, h4) {
+  color: var(--ifm-heading-color);
+  line-height: 1.25;
+  letter-spacing: normal;
+  margin-block: 2em 0.75em;
 }
 
-.markdownContent h2 {
-  border-bottom: 1px solid var(--ifm-color-emphasis-200);
-  padding-bottom: 0.5rem;
-  margin-bottom: 1.5rem;
+.markdown h1 {
+  font-size: 1.8rem;
+}
+
+.markdown h2 {
+  font-size: 1.45rem;
+}
+
+.markdown h3 {
+  font-size: 1.2rem;
+}
+
+.markdown a {
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+
+.markdown pre {
+  font-size: 0.875rem;
+  line-height: 1.6;
+  overflow-x: auto;
+}
+
+@media (max-width: 600px) {
+  .reading-card {
+    padding: 1.25rem;
+    border-radius: 10px;
+  }
+
+  .reading-back-link {
+    margin-left: 1.25rem;
+  }
+
+  .reading-card > header :is(h1, h2) {
+    font-size: 1.6rem;
+  }
+
+  .markdown {
+    font-size: 1rem;
+  }
 }
 
 /* Elegant Admonitions (Alerts) */
@@ -111,7 +222,7 @@ h3 { font-size: 1.25rem !important; font-weight: 600 !important; }
 
 .mermaid svg {
   max-width: 100%;
-  max-height: 50vh; /* Limits the height to the visible screen */
+  height: auto;
   display: block;
   margin: 2rem auto; /* Centers and adds generous spacing */
 }
