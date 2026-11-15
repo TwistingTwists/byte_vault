@@ -1,0 +1,1 @@
+"use strict";(self.webpackChunkbytevault=self.webpackChunkbytevault||[]).push([["6762"],{7089(e,t,c){c.d(t,{createArchitectureServices:()=>u.S});var u=c(5796);c(4954)}}]);

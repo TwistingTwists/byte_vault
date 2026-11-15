@@ -1,0 +1,1 @@
+"use strict";(self.webpackChunkbytevault=self.webpackChunkbytevault||[]).push([["402"],{360(t){t.exports=JSON.parse('{"blogBasePath":"/byte_vault/daily","blogTitle":"Daily notes","authorsListPath":"/byte_vault/daily/authors"}')}}]);

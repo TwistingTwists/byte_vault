@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?><?xml-stylesheet type="text/xsl" href="rss.xsl"?>
+<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+    <channel>
+        <title>Byte Vault — daily notes</title>
+        <link>https://twistingtwists.github.io/byte_vault/daily</link>
+        <description>Byte Vault Blog</description>
+        <lastBuildDate>Sat, 14 Nov 2026 18:30:00 GMT</lastBuildDate>
+        <docs>https://validator.w3.org/feed/docs/rss2.html</docs>
+        <generator>https://github.com/jpmonette/feed</generator>
+        <language>en</language>
+        <item>
+            <title><![CDATA[Why a new language when Solid already has a compiler?]]></title>
+            <link>https://twistingtwists.github.io/byte_vault/daily/why-a-reactive-language</link>
+            <guid>https://twistingtwists.github.io/byte_vault/daily/why-a-reactive-language</guid>
+            <pubDate>Sat, 14 Nov 2026 18:30:00 GMT</pubDate>
+            <description><![CDATA[Solid already has a compiler. It compiles JSX and can reject some invalid programs before runtime.]]></description>
+            <content:encoded><![CDATA[<p>Solid already has a compiler. It compiles JSX and can reject some invalid programs before runtime.</p>
+<p>Yet there is a new experiment, <a href="https://github.com/solidjs/reactivescript" target="_blank" rel="noopener noreferrer" class="">ReactiveScript</a>, that models reactive state more explicitly so the compiler can enforce stricter rules around writes, ownership, and failures.</p>
+<p>Why a new language? Clankers are a different kind of intelligence. Like calculators, they do some things well and struggle with others. Remembering a rule from a paragraph is different from getting an error every time you break it.</p>
+<div class="language-text codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#393A34;--prism-background-color:#f6f8fa"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-text codeBlock_bY9V thin-scrollbar" style="color:#393A34;background-color:#f6f8fa"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#393A34"><span class="token plain">write code --&gt; check --&gt; error</span><br></div><div class="token-line" style="color:#393A34"><span class="token plain">    ^                      |</span><br></div><div class="token-line" style="color:#393A34"><span class="token plain">    +------- revise -------+</span><br></div></code></pre></div></div>
+<p>They seem particularly useful when they can compose things under constraints and get precise feedback. <a href="https://axiommath.ai/research/the-stacks-project-formalized/" target="_blank" rel="noopener noreferrer" class="">Axiom's Stacks Project formalization</a> is an example: agents build on definitions and theorems in Lean, and the checker verifies their proofs. Keeping those definitions consistent still required deliberate coordination.</p>
+<p>ReactiveScript gives agents more of that feedback before execution. A write in a derivation becomes a compiler error. Ryan calls the motivation <a href="https://hackmd.io/@0u1u3zEAQAO0iYWVAStEvw/BktlDvq9R" target="_blank" rel="noopener noreferrer" class="">"strictness. Not purely ergonomics."</a></p>
+<p>The new language still uses Solid for rendering:</p>
+<div class="language-text codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#393A34;--prism-background-color:#f6f8fa"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-text codeBlock_bY9V thin-scrollbar" style="color:#393A34;background-color:#f6f8fa"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#393A34"><span class="token plain">.rx source</span><br></div><div class="token-line" style="color:#393A34"><span class="token plain">    |</span><br></div><div class="token-line" style="color:#393A34"><span class="token plain">check rules + lower</span><br></div><div class="token-line" style="color:#393A34"><span class="token plain">    |</span><br></div><div class="token-line" style="color:#393A34"><span class="token plain">Oxc AST --&gt; Solid compiler --&gt; JavaScript</span><br></div></code></pre></div></div>
+<p>The human gets explicit rules to read. The clanker gets rules it can compose and feedback when it gets them wrong.</p>
+<p>I think we'll see more languages built around a particular domain this way. Rust's ownership and borrow checking are a useful precedent: model the constraint in the language, then make the compiler check it.</p>
+<p>For the technical details, I wrote a <a class="" href="https://twistingtwists.github.io/byte_vault/reactivescript-solid-ast">walkthrough of ReactiveScript's AST handoff to Solid</a>, with code and ASCII diagrams.</p>]]></content:encoded>
+            <category>Note</category>
+        </item>
+        <item>
+            <title><![CDATA[Starting a daily notes section]]></title>
+            <link>https://twistingtwists.github.io/byte_vault/daily/2026/08/23/daily-notes-start</link>
+            <guid>https://twistingtwists.github.io/byte_vault/daily/2026/08/23/daily-notes-start</guid>
+            <pubDate>Sun, 23 Aug 2026 04:30:00 GMT</pubDate>
+            <description><![CDATA[The blog has a minimum size. Anything under about a thousand words does not]]></description>
+            <content:encoded><![CDATA[<p>The blog has a minimum size. Anything under about a thousand words does not
+feel worth the ceremony of a post, so it goes into a scratch file and dies
+there. That threshold has quietly eaten a lot of things I would like to be
+able to search later.</p>
+<p>So: <code>/daily</code>. Separate Docusaurus blog instance, separate feed, no minimum
+length, no obligation to be finished. A command I had to look up twice, a
+paragraph of a paper worth arguing with, a bug whose cause was stupider than
+expected. If it took me more than ten minutes to find out and I would be
+annoyed to re-derive it, it belongs here.</p>
+<p>Two things I want to hold to. Every entry carries the artifact — the actual
+command, the actual error text, the actual link — because a note that says
+"figured out the WAL thing" is worth nothing in six months. And entries are
+dated and left alone. When I am wrong later, the fix is a new entry that
+links back, not a quiet edit to this one.</p>
+<p>Long-form still goes to <a class="" href="https://twistingtwists.github.io/byte_vault/">the blog</a>. This is the other half.</p>]]></content:encoded>
+            <category>Note</category>
+        </item>
+    </channel>
+</rss>
