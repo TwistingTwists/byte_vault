@@ -23,3 +23,18 @@ blog/.obsidian
 
 logs/*.log
 .aider*
+
+# Local credentials and agent/search state
+.env
+.env.*
+!.env.example
+!.env.sample
+.local/
+.optmem/
+.optmempro/
+.guru/
+.codex/
+codedb.snapshot
+*.pem
+*.key
+*.tsbuildinfo
