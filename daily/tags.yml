@@ -32,3 +32,8 @@ tooling:
   label: Tooling
   permalink: /tooling
   description: Editors, shells, CLIs, build systems.
+
+lean:
+  label: Lean
+  permalink: /lean
+  description: Lean 4 and interactive theorem proving, one Hitchhiker's Guide chapter at a time.

@@ -17,6 +17,7 @@
     "typecheck": "tsc",
     "lint": "oxlint",
     "lint:fix": "oxlint --fix",
+    "check:placement": "bun scripts/check-placement.ts",
     "format": "biome format ."
   },
   "dependencies": {

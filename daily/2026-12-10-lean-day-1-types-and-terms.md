@@ -1,15 +1,18 @@
 ---
-slug: "lean-day-1-types-and-terms"
-title: "Lean day 1: your function takes one argument at a time"
+title: "A Lean function takes one argument at a time, so `Nat.add 2` is itself a function"
+slug: lean-day-1-types-and-terms
 date: 2026-12-10T21:00:00+00:00
 authors: [abeeshake]
-tags: [lean]
-draft: false
+tags: [til, lean]
 ---
 
-Starting *The Hitchhiker's Guide to Logical Verification* (2023 edition), chapter 1,
-"Types and Terms". One chapter a day, one idea per chapter. Day 1 is the smallest
-useful habit: ask Lean what a term's **type** is before you ask it for a value.
+`Nat.add` is not `Nat × Nat → Nat`. It is `Nat → Nat → Nat`: feed it one number and you
+get back a function, because `→` is right-associative, so that type reads
+`Nat → (Nat → Nat)`.
+
+That was day 1 of *The Hitchhiker's Guide to Logical Verification* (2023 edition),
+chapter 1, "Types and Terms". The habit worth keeping is small: ask Lean for a term's
+**type** before asking it for a value.
 
 <!--truncate-->
 

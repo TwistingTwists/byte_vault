@@ -152,8 +152,3 @@ database-design:
   label: Database Design
   permalink: /database-design
   description: Database design patterns and principles
-
-lean:
-  label: Lean
-  permalink: /lean
-  description: Lean 4 and interactive theorem proving, one Hitchhiker's Guide chapter at a time
