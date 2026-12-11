@@ -1,1 +1,0 @@
-"use strict";(self.webpackChunkbytevault=self.webpackChunkbytevault||[]).push([["4260"],{4970(t){t.exports=JSON.parse('{"tags":[{"label":"Note","permalink":"/byte_vault/daily/tags/note","description":"A thought in progress, not yet a post.","count":1}]}')}}]);

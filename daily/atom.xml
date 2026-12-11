@@ -2,11 +2,64 @@
 <feed xmlns="http://www.w3.org/2005/Atom">
     <id>https://twistingtwists.github.io/byte_vault/daily</id>
     <title>Byte Vault — daily notes</title>
-    <updated>2026-11-14T18:30:00.000Z</updated>
+    <updated>2026-12-10T21:00:00.000Z</updated>
     <generator>https://github.com/jpmonette/feed</generator>
     <link rel="alternate" href="https://twistingtwists.github.io/byte_vault/daily"/>
     <subtitle>Byte Vault Blog</subtitle>
     <icon>https://twistingtwists.github.io/byte_vault/img/favicon.ico</icon>
+    <entry>
+        <title type="html"><![CDATA[A Lean function takes one argument at a time, so `Nat.add 2` is itself a function]]></title>
+        <id>https://twistingtwists.github.io/byte_vault/daily/lean-day-1-types-and-terms</id>
+        <link href="https://twistingtwists.github.io/byte_vault/daily/lean-day-1-types-and-terms"/>
+        <updated>2026-12-10T21:00:00.000Z</updated>
+        <summary type="html"><![CDATA[Nat.add is not Nat × Nat → Nat. It is Nat → Nat → Nat: feed it one number and you]]></summary>
+        <content type="html"><![CDATA[<p><code>Nat.add</code> is not <code>Nat × Nat → Nat</code>. It is <code>Nat → Nat → Nat</code>: feed it one number and you
+get back a function, because <code>→</code> is right-associative, so that type reads
+<code>Nat → (Nat → Nat)</code>.</p>
+<p>That was day 1 of <em>The Hitchhiker's Guide to Logical Verification</em> (2023 edition),
+chapter 1, "Types and Terms". The habit worth keeping is small: ask Lean for a term's
+<strong>type</strong> before asking it for a value.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="check-gives-types-eval-gives-values"><code>#check</code> gives types, <code>#eval</code> gives values<a href="https://twistingtwists.github.io/byte_vault/daily/lean-day-1-types-and-terms#check-gives-types-eval-gives-values" class="hash-link" aria-label="Direct link to check-gives-types-eval-gives-values" title="Direct link to check-gives-types-eval-gives-values" translate="no">​</a></h2>
+<p><code>#check</code> is a diagnostic command: it prints the type of a term and does not compute it.
+<code>#eval</code> actually runs the term and prints the value.</p>
+<p><code>Nat.add</code> adds two natural numbers, but its type is not written <code>Nat × Nat → Nat</code>, it is
+written <code>Nat → Nat → Nat</code>. Read the arrow as "takes the thing on the left, returns the
+thing on the right", and read <code>→</code> as right-associative, so <code>Nat → Nat → Nat</code> means
+<code>Nat → (Nat → Nat)</code>: a function that eats one number and hands back a function.</p>
+<p>Feed it one number, and the result is itself a function:</p>
+<div class="language-lean codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#393A34;--prism-background-color:#f6f8fa"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-lean codeBlock_bY9V thin-scrollbar" style="color:#393A34;background-color:#f6f8fa"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#393A34"><span class="token plain">#check Nat.add 2</span><br></div><div class="token-line" style="color:#393A34"><span class="token plain">-- Nat.add 2 : Nat → Nat</span><br></div></code></pre></div></div>
+<p>That leftover type is the whole trick. Supplying the second argument collapses the last
+arrow:</p>
+<div class="language-lean codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#393A34;--prism-background-color:#f6f8fa"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-lean codeBlock_bY9V thin-scrollbar" style="color:#393A34;background-color:#f6f8fa"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#393A34"><span class="token plain">#check Nat.add 2 3</span><br></div><div class="token-line" style="color:#393A34"><span class="token plain">-- Nat.add 2 3 : Nat</span><br></div><div class="token-line" style="color:#393A34"><span class="token plain" style="display:inline-block"></span><br></div><div class="token-line" style="color:#393A34"><span class="token plain">#eval Nat.add 2 3</span><br></div><div class="token-line" style="color:#393A34"><span class="token plain">-- 5</span><br></div></code></pre></div></div>
+<p>Same term, two commands: the type is <code>Nat</code>, the value is <code>5</code>. A <strong>partially applied</strong>
+function is a perfectly ordinary function value — there is nothing half-broken about
+<code>Nat.add 2</code>.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="anonymous-functions-are-worth-predicting-too">Anonymous functions are worth predicting too<a href="https://twistingtwists.github.io/byte_vault/daily/lean-day-1-types-and-terms#anonymous-functions-are-worth-predicting-too" class="hash-link" aria-label="Direct link to Anonymous functions are worth predicting too" title="Direct link to Anonymous functions are worth predicting too" translate="no">​</a></h2>
+<p><code>fun x : Nat =&gt; Nat.mul x 2</code> is an anonymous function — <code>=&gt;</code> separates the parameter from
+the body. Predict the type before you run it:</p>
+<div class="language-lean codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#393A34;--prism-background-color:#f6f8fa"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-lean codeBlock_bY9V thin-scrollbar" style="color:#393A34;background-color:#f6f8fa"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#393A34"><span class="token plain">#check fun x : Nat =&gt; Nat.mul x 2</span><br></div><div class="token-line" style="color:#393A34"><span class="token plain">-- fun x =&gt; x.mul 2 : Nat → Nat</span><br></div><div class="token-line" style="color:#393A34"><span class="token plain" style="display:inline-block"></span><br></div><div class="token-line" style="color:#393A34"><span class="token plain">#check fun x : Nat =&gt; Nat.mul 2</span><br></div><div class="token-line" style="color:#393A34"><span class="token plain">-- fun x =&gt; Nat.mul 2 : Nat → Nat → Nat</span><br></div></code></pre></div></div>
+<p>The second one is the useful surprise: the body <code>Nat.mul 2</code> is itself a function, so the
+whole thing has two arrows. Lean warns that <code>x</code> is never used — a real diagnostic, not
+noise.</p>
+<h2 class="anchor anchorTargetStickyNavbar_Vzrq" id="where-i-actually-tripped">Where I actually tripped<a href="https://twistingtwists.github.io/byte_vault/daily/lean-day-1-types-and-terms#where-i-actually-tripped" class="hash-link" aria-label="Direct link to Where I actually tripped" title="Direct link to Where I actually tripped" translate="no">​</a></h2>
+<p>The step that took two attempts was substituting into a nested anonymous function:</p>
+<div class="language-lean codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#393A34;--prism-background-color:#f6f8fa"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-lean codeBlock_bY9V thin-scrollbar" style="color:#393A34;background-color:#f6f8fa"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#393A34"><span class="token plain">#eval (fun x : Nat =&gt; fun y : Nat =&gt; x) 7 9</span><br></div><div class="token-line" style="color:#393A34"><span class="token plain">-- 7</span><br></div></code></pre></div></div>
+<p>I could state the answer <code>7</code> immediately, but not the mechanism, and my first attempt at
+the intermediate step was wrong ("only 9"). The correct move is textual: the outer body is
+<code>fun y =&gt; x</code>, replace <code>x</code> by <code>7</code>, and you hold <code>fun y =&gt; 7</code>. The <code>7</code> is now baked into the
+body as a literal, so applying <code>9</code> has nothing to change — the <code>9</code> is discarded, not
+returned.</p>
+<p>Lesson for tomorrow: for every application, write down the term you are left with after
+the substitution, not just the final number.</p>
+<p>All of the above ran on Lean 4.36.0, core only, no Mathlib, from a handful of <code>#check</code> and
+<code>#eval</code> lines. Day 2 is a two-state lamp and <code>flipLamp</code>.</p>]]></content>
+        <author>
+            <name>Abhishek Tripathi</name>
+            <uri>https://github.com/TwistingTwists</uri>
+        </author>
+        <category label="TIL" term="TIL"/>
+        <category label="Lean" term="Lean"/>
+    </entry>
     <entry>
         <title type="html"><![CDATA[Why a new language when Solid already has a compiler?]]></title>
         <id>https://twistingtwists.github.io/byte_vault/daily/why-a-reactive-language</id>

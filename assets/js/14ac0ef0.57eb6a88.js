@@ -1,0 +1,1 @@
+"use strict";(self.webpackChunkbytevault=self.webpackChunkbytevault||[]).push([["3336"],{3335(t){t.exports=JSON.parse('{"metadata":{"permalink":"/byte_vault/daily","page":1,"postsPerPage":20,"totalPages":1,"totalCount":2,"blogDescription":"Short dated notes: things learned, links worth keeping, thoughts not yet a post.","blogTitle":"Daily notes"}}')}}]);
